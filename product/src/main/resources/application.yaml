@@ -1,3 +1,38 @@
-spring: { application: { name: product } }
-server: { port: 8083 }
-management: { endpoints: { web: { exposure: { include: health,info } } } }
+spring:
+  application:
+    name: product
+  datasource:
+    url: "jdbc:mysql://localhost:3306/product?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC"
+    username: tiny_oomall
+    password: ${PRODUCT_DB_PASSWORD:tiny_oomall}
+  flyway:
+    enabled: true
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+
+product:
+  cache:
+    detail-ttl: ${PRODUCT_CACHE_DETAIL_TTL:PT10M}
+    detail-ttl-jitter-seconds: ${PRODUCT_CACHE_DETAIL_TTL_JITTER_SECONDS:60}
+
+mybatis:
+  mapper-locations: classpath*:mapper/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+
+server:
+  port: 8083
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+shop-service:
+  base-url: ${SHOP_SERVICE_BASE_URL:http://127.0.0.1:8082}
+
+internal:
+  service-token: ${INTERNAL_SERVICE_TOKEN:tiny-oomall-internal}
