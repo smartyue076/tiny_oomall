@@ -145,8 +145,7 @@ Controller 只完成参数校验、读取 `UserContext`、调用 Application Ser
 | 32 | NEED_LOGIN | 401 | 未登录或 Session 过期 |
 | 199 | SHOP_USER_HASSHOP | 409 | 商户重复申请店铺 |
 | 296 | GOODS_STOCK_SHORTAGE | 409 | 库存不足 |
-| 297 | GOODS_ONSALE_NOTEFFECTIVE | 409 | 销售项不可购买 |
-| 299 | GOODS_ONSALE_CONFLICT | 409 | 销售时段冲突 |
+| 297 | PRODUCT_NOT_PURCHASABLE | 409 | 商品不可购买 |
 | 601 | ADDRESS_OUTLIMIT | 409 | 地址数量达到上限 |
 | 609/610/613/615 | Customer 相关错误 | 401/403/409 | 凭证、停用、手机号重复、不可加购 |
 
@@ -182,7 +181,7 @@ class ShopControllerTest {
 | 0 | 工程与环境基线 | 多模块构建、健康检查、数据库迁移 | Maven、Spring Boot、Kubernetes、Flyway | Context、容器 Smoke Test |
 | 1 | `customer` 用户与认证 | 注册、登录、退出、地址管理；产生第一批 `core` 能力 | MySQL、Spring Security、Redis | Unit、MySQL/Redis Integration、API |
 | 2 | `shop` 店铺 | 申请、审核、上线、下线；补充分页和审计能力 | MySQL、状态机、事务 | Domain、Repository、MockMvc |
-| 3 | `product` 商品与销售项 | 类目、草稿、审核、销售项、查询 | MySQL、MyBatis、OpenFeign | Domain、SQL Integration、Contract |
+| 3 | `product` 商户商品 | 创建、审核、上下线、公开查询 | MySQL、MyBatis、OpenFeign | Domain、SQL Integration、Contract |
 | 4 | `product` 库存与缓存 | 原子扣减/归还、商品缓存 | MySQL 条件更新、Redis、Cache Aside | 并发、Redis Integration、故障降级 |
 | 5 | `customer` 购物车 | 加购、改数量、删除、结算候选项 | MySQL、Feign、快照 | Unit、API、Contract |
 | 6 | `prodorder` 订单 | 创建、取消、超时、发货、收货 | 本地事务、状态机、Feign | Domain、Integration、API |
@@ -207,8 +206,7 @@ class ShopControllerTest {
 ```text
 customer → customer_customer, customer_address, customer_cart
 shop     → shop_shop
-product  → goods_category, goods_product_draft, goods_product,
-           goods_onsale, stock_operation_record
+product  → goods_product, stock_operation_record
 prodorder→ order_order, order_item, event_consume_record
 payment  → payment_pay_trans, event_publish_record
 ```
@@ -249,7 +247,7 @@ curl http://localhost:8081/actuator/health
 
 ### 4.1 业务结果
 
-顾客可以注册、登录、退出，维护自己的收货地址。平台管理员和商户测试账号可由迁移脚本初始化。当前阶段不实现购物车，因为商品销售项尚未出现。
+顾客可以注册、登录、退出，维护自己的收货地址。平台管理员和商户测试账号可由迁移脚本初始化。当前阶段不实现购物车，因为商品尚未出现。
 
 ### 4.2 编码前确定 API
 
@@ -266,7 +264,7 @@ OOMALL 当前仓库没有 `customer` Java 模块，只有 [`customer.sql`](../..
 | DELETE | `/addresses/{id}` | 顾客 | 删除自己的一条收货地址 | 204 | 只删除当前顾客的地址；删除默认地址后不自动猜测新默认地址 | 不存在、越权 |
 | GET | `/internal/customers/{customerId}/addresses/{id}` | 内部服务 | 为订单等服务读取指定顾客的地址快照 | 返回 AddressSnapshot | 校验调用方身份，以 customerId 和 id 同时查询，供订单保存快照 | 地址不存在、客户不匹配 |
 
-对外路径为表中路径加 `/api`，例如 `POST /api/customers`。购物车接口等到商品销售项存在后再定义。
+对外路径为表中路径加 `/api`，例如 `POST /api/customers`。购物车接口等到商品模块完成后再定义。
 
 ### 4.3 实现内容与规则
 
@@ -461,99 +459,68 @@ OOMALL 测试大量使用事务回滚并 Mock Redis。tiny-oomall 的 Controller
 
 **独立微服务判断：**是。`shop-service` 只拥有 `shop_shop`。测试中从认证 Header 构造 `UserToken`；不连接 `customer` 数据库。
 
-## 6. 实验 3：`product` 类目、商品与销售项
+## 6. 实验 3：`product` 商户商品与库存
 
 ### 6.1 业务结果
 
-平台管理员维护商品类目。上线店铺的商户提交商品；管理员审核商品；审核通过后，商户建立销售项，设置价格、库存和销售时间并上架。顾客查询到的是当前可购买的销售项，不是尚未定价的商品资料。
+上线店铺的商户直接创建自己的商品，并在创建时填写价格和库存；平台管理员审核商品。审核通过后的商品初始为 `OFFLINE`，由商户自主上线或下线。顾客只能查询 `ONLINE` 商品。
 
-### 6.2 为什么分开 Product 与 OnSale
-
-`Product` 表示稳定的商品资料，`OnSale` 表示在某店铺、某时间以某价格出售多少件。分开后，商品名称审核和价格库存变化不会混在一个状态里，也能在订单中准确记录 `onsale_id`。
-
-沿用以下 OOMALL 表和字段：
+`Product` 不是平台公共商品库，而是某个店铺拥有的一项可售商品。当前练习不引入类目、草稿表、规格、限购、销售时间或第二层销售对象。
 
 ```text
-goods_category: id, pid, name, status, audit fields
-goods_product : id, shop_id, category_id, name, original_price, unit,
-                description, status, reject_reason, auditor_id, audit_time,
-                audit fields
-goods_onsale  : id, product_id, price, quantity, max_quantity,
-                begin_time, end_time, status, version, audit fields
+goods_product: id, shop_id, name, description, price, stock, status,
+               reject_reason, auditor_id, audit_time, version,
+               gmt_create, gmt_modified
+stock_operation_record: operation_id, order_sn, operation_type, payload, gmt_create
 ```
 
-不使用活动、佣金、物流模板、重量、产地、免邮门槛等字段。`original_price` 和 `price` 都以分为单位。
+金额以分为单位。`shop_id` 用于资源归属与订单分店；`version` 用于库存条件更新，不采用 Java 先读后写。
 
-### 6.3 编码前确定 API
+### 6.2 编码前确定 API
 
-商品模块只选取 OOMALL 的 Category、DraftProduct、Product、OnSale 接口。活动、团购、优惠券、商品关系、物流模板和佣金接口不进入本项目。
+商品只保留完成“商户发布、平台审核、顾客购买、订单扣库存”所需的接口。
 
 #### 顾客与公共查询
 
-| Method | 服务内 Path | 功能描述 | 必须实现的逻辑 | 主要失败 | 来源 |
-| --- | --- | --- | --- | --- | --- |
-| GET | `/products/states` | 获取商品状态选项 | 返回商品状态 code/name | 无 | OOMALL 保留 |
-| GET | `/products` | 分页浏览可公开销售的商品 | 按 productId/name/page/pageSize 查询可公开商品；不得返回待审核或禁售项 | 分页非法 | OOMALL 保留 |
-| GET | `/products/{id}` | 查看单个公开商品的资料 | 查询商品资料；顾客结果只包含已通过商品 | 不存在、不可公开 | OOMALL 保留 |
-| GET | `/onsales/{id}` | 查看销售项价格、库存和可购买状态 | 返回销售项、商品名、现价、剩余量和销售时间；判断当前是否可购买 | 不存在；过期/售罄仍可返回但 `purchasable=false` | OOMALL 保留 |
-| GET | `/categories/{id}/subcategories` | 浏览商品类目的直接子类目 | 查询直接子类目；根节点按约定 id 查询 | 父类目不存在 | OOMALL 保留 |
+| Method | 服务内 Path | 功能描述 | 必须实现的逻辑 | 主要失败 |
+| --- | --- | --- | --- | --- |
+| GET | `/products` | 分页浏览公开商品 | 只返回 `ONLINE` 商品；支持 name、page、pageSize | 分页非法 |
+| GET | `/products/{productId}` | 查看公开商品详情 | 只返回 `ONLINE` 商品的名称、价格、库存和店铺信息 | 不存在、未上线 |
 
 #### 商户操作
 
-| Method | 服务内 Path | 功能描述 | 必须实现的逻辑 | 主要失败 | 来源 |
-| --- | --- | --- | --- | --- | --- |
-| POST | `/draftproducts` | 创建待审核的商品草稿 | 校验店铺为 ONLINE、类目有效；创建待审核商品，返回 201 | 店铺不可经营、类目不存在、字段非法 | OOMALL 适配 |
-| GET | `/draftproducts` | 分页查看本店的商品草稿 | 按当前 shopId 分页查询自己的待审/驳回商品 | 越权、分页非法 | OOMALL 保留 |
-| GET | `/draftproducts/{id}` | 查看本店指定草稿详情 | 查询自己的草稿详情 | 不存在、他店草稿 | OOMALL 保留 |
-| PUT | `/draftproducts/{id}` | 修改待审或被驳回的商品草稿 | 仅待审或驳回状态可修改资料，不能改 shopId/status/auditorId | 他店资源、状态不允许 | OOMALL 保留 |
-| DELETE | `/draftproducts/{id}` | 删除尚未发布的商品草稿 | 仅未发布草稿可删除 | 他店资源、已发布 | OOMALL 保留 |
-| PUT | `/products/{id}/apply` | 将修正后的驳回商品重新提交审核 | 驳回商品修正后重新进入待审核；记录修改人 | 他店商品、状态不允许 | OOMALL 保留 |
-| GET | `/products/{id}/onsales` | 查看本店商品的全部销售项 | 查询本店指定商品的全部销售项 | 商品不属于本店 | OOMALL 保留 |
-| POST | `/products/{id}/onsales` | 为已审核商品创建销售项 | 商品已批准；校验 price、quantity、begin/end、时段不重叠；创建销售项 | 时间非法、重叠、商品禁售、越权 | OOMALL 保留 |
-| PUT | `/onsales/{id}/cancel` | 提前结束本店销售项 | 未开始则结束时间收缩到开始时刻，进行中则结束于当前时刻；清缓存并发事件 | 已结束、他店销售项 | OOMALL 保留 |
+| Method | 服务内 Path | 功能描述 | 必须实现的逻辑 | 主要失败 |
+| --- | --- | --- | --- | --- |
+| POST | `/products` | 创建自己的商品 | 从 Session 取得 merchantId；校验店铺为 `ONLINE`；写入 `DRAFT` 商品 | 店铺不可经营、字段非法 |
+| GET | `/merchant/products` | 分页查看自己的商品 | 从 Session 定位商户和店铺；返回审核状态和驳回原因 | 未登录、分页非法 |
+| GET | `/merchant/products/{productId}` | 查看自己的商品详情 | 以 productId 与当前店铺同时查询 | 不存在、越权 |
+| PUT | `/merchant/products/{productId}` | 修改 `DRAFT` 或 `REJECTED` 商品 | 只能修改名称、描述、价格和库存；修改后重新进入 `DRAFT` | 越权、状态不允许、字段非法 |
+| PUT | `/merchant/products/{productId}/online` | 上线已审核商品 | `OFFLINE → ONLINE` | 未审核、状态不允许 |
+| PUT | `/merchant/products/{productId}/offline` | 下线自己的商品 | `ONLINE → OFFLINE` | 越权、状态不允许 |
 
 #### 平台管理员与内部协作
 
-| Method | 服务内 Path | 功能描述 | 必须实现的逻辑 | 主要失败 | 来源 |
-| --- | --- | --- | --- | --- | --- |
-| GET | `/categories/{id}/subcategories` | 管理端查看类目的全部直接子类目 | 管理端可看到全部状态的直接子类目 | 非管理员 | OOMALL 保留 |
-| POST | `/categories/{id}/subcategories` | 在指定类目下新建子类目 | 在父类目下新增直接子类目，名称在同级唯一 | 父类目不存在、重名 | OOMALL 保留 |
-| PUT | `/categories/{id}` | 修改商品类目名称 | 修改类目名称 | 不存在、重名 | OOMALL 保留 |
-| DELETE | `/categories/{id}` | 删除或停用未被使用的类目 | 仅无子类目且无商品引用时删除/停用 | 仍被使用 | OOMALL 保留语义 |
-| PUT | `/draftproducts/{id}/publish` | 审核商品草稿并发布或驳回 | 管理员审核：通过则成为可建立 OnSale 的 Product；拒绝保存原因 | 非待审核、并发重复审核 | OOMALL 保留 |
-| PUT | `/products/{id}/allow` | 解除商品禁售 | 解除禁售，回到允许销售状态 | 状态不允许 | OOMALL 保留 |
-| PUT | `/products/{id}/prohibit` | 禁售商品并停止其销售项购买 | 禁售商品并使销售项不可购买、清缓存、发布变化事件 | 不存在、重复禁售 | OOMALL 保留 |
-| POST | `/internal/onsales/snapshots` | 批量提供下单所需销售项快照 | 按 ID 批量返回成交快照；必须从 MySQL 读取事实 | 任一项不存在/不可售时返回逐项原因 | 闭环补充 |
-| POST | `/internal/onsales/deduct` | 为订单原子扣减销售项库存 | 按 operationId/orderSn 原子扣库存，全部成功或明确补偿 | 库存不足、重复操作 | 闭环补充 |
-| POST | `/internal/onsales/restore` | 按原操作幂等归还库存 | 按 operationId 幂等归还库存 | 原操作不存在、参数不符 | 闭环补充 |
+| Method | 服务内 Path | 功能描述 | 必须实现的逻辑 | 主要失败 |
+| --- | --- | --- | --- | --- |
+| GET | `/product-review-queue` | 分页查看待审核或历史商品 | 支持 status、name、page、pageSize | 非管理员、分页非法 |
+| PUT | `/products/{productId}/review` | 审核商品 | `DRAFT → OFFLINE` 或 `DRAFT → REJECTED`；拒绝保存原因 | 非待审核、重复审核 |
+| PUT | `/products/{productId}/offline` | 管理员下线违规商品 | `ONLINE → OFFLINE` | 非管理员、状态不允许 |
+| POST | `/internal/products/snapshots` | 批量提供下单商品快照 | 返回 productId、shopId、名称、价格、库存和 purchasable | 不存在、不可购买 |
+| POST | `/internal/products/deduct` | 为订单原子扣减商品库存 | 按 operationId/orderSn 条件扣减 | 库存不足、重复操作 |
+| POST | `/internal/products/restore` | 按原操作幂等归还库存 | 按 operationId 恢复库存 | 原操作不存在、参数不符 |
 
-OOMALL 将草稿存入 `goods_product_draft`。为了保持 API 语义清楚，本阶段也使用该表，但只保留 `id, shop_id, product_id, category_id, name, original_price, unit, description` 和审计字段；审核发布后写 `goods_product`。这比让 `/draftproducts` 暗中操作正式商品表更容易理解和测试。
-
-草稿请求参考 OOMALL `ProductDraftDto`，去掉产地，增加简单描述：
+创建和修改请求都只包含商户可编辑字段：
 
 ```json
 {
   "name": "Java 编程入门",
-  "originalPrice": 6900,
-  "categoryId": 12,
-  "unit": "本",
-  "description": "Spring Boot 入门教材"
-}
-```
-
-销售项请求参考 OOMALL `OnSaleDto`，去掉预售的定金、尾款时间和活动类型：
-
-```json
-{
+  "description": "Spring Boot 入门教材",
   "price": 5900,
-  "quantity": 100,
-  "maxQuantity": 5,
-  "beginTime": "2026-09-01T00:00:00+08:00",
-  "endTime": "2026-10-01T00:00:00+08:00"
+  "stock": 100
 }
 ```
 
-### 6.4 实现流程
+### 6.3 实现流程
 
 ```mermaid
 sequenceDiagram
@@ -561,99 +528,298 @@ sequenceDiagram
     participant P as product-service
     participant S as ShopClient
     participant DB as Product MySQL
-    M->>P: 提交商品资料
+    M->>P: 创建商品（名称、描述、价格、库存）
     P->>S: 查询店铺状态与所有者
     S-->>P: ShopSnapshot
     alt 店铺上线且属于当前商户
-        P->>DB: 保存待审核 Product
+        P->>DB: 保存 DRAFT Product
         P-->>M: 商品 ID
     else 店铺不可经营或不属于当前商户
         P-->>M: 拒绝
     end
 ```
 
-`ShopClient` 只调用 `shop-service` 的内部只读接口。定义 `ShopSnapshot(id, merchantId, status)`，不要共享 `Shop` 实体或直接查 `shop_shop`。
+`ShopClient` 只调用 `shop-service` 的内部只读接口。定义 `ShopSnapshot(id, merchantId, status)`，不要共享 `Shop` 实体或直接查 `shop_shop`。商品领域对象负责状态边：`DRAFT → OFFLINE/REJECTED`、`OFFLINE → ONLINE`、`ONLINE → OFFLINE`。
 
-OOMALL 的 [`Product.createOnsale`](../../oomall/product/src/main/java/cn/edu/xmu/oomall/product/model/Product.java) 把禁售与时间重叠规则放在业务对象附近：
+### 6.4 测试与验收
 
-```java
-if (this.status.equals(Product.BANNED)) {
-    throw new BusinessException(ReturnNo.STATENOTALLOW);
-}
-if (this.onsaleRepository.hasOverlap(onsale)) {
-    throw new BusinessException(ProductReturnNo.ONSALE_STATENOTALLOW);
-}
-```
-
-tiny-oomall 可保留“未审核通过不能创建销售项”“同一商品的有效销售时段不得重叠”两条规则。Repository 查询由 Application Service 完成，再把判断结果交给领域对象，Domain 不依赖数据库接口。
-
-### 6.5 测试与验收
-
-- Unit：商品审核状态、销售时间、价格大于零、非法上下架；
-- MySQL Integration：类目父子关系、销售时段重叠、按 `shop_id` 限制更新；
+- Unit：商品审核状态、价格与库存大于零、非法上下线；
+- MySQL Integration：按 `shop_id` 限制查询和更新、库存条件更新；
 - Contract：WireMock 模拟店铺上线、下线、不存在和超时；
-- API：顾客只能查询审核通过、当前时间有效且库存大于零的销售项；
+- API：顾客只能查询 `ONLINE` 商品；商户不能操作其他店铺商品；
 - 故障：`shop-service` 超时时，提交商品失败且本地不留下半条数据。
 
-可参考 [`OnSaleServiceTest`](../../oomall/product/src/test/java/cn/edu/xmu/oomall/product/application/OnSaleServiceTest.java) 的业务异常测试，但应补足边界值和数据库最终状态断言。
-
-Controller 验收直接映射 OOMALL 用例：
-
-- [`ShopProductControllerTest`](../../oomall/product/src/test/java/cn/edu/xmu/oomall/product/controller/ShopProductControllerTest.java)：OnSale 缓存命中/未命中、他店越权、不存在、时间为空、时间倒置、销售时段冲突、错误 Token、取消未开始/进行中/已结束；
-- [`AdminDraftProductControllerTest`](../../oomall/product/src/test/java/cn/edu/xmu/oomall/product/controller/AdminDraftProductControllerTest.java)：草稿新增、类目为空、本人和他店查询、修改、删除、申请审核、管理员发布及错误状态；
-- [`UnAuthorizedControllerTest`](../../oomall/product/src/test/java/cn/edu/xmu/oomall/product/controller/UnAuthorizedControllerTest.java)：公开商品查询、Redis 命中/未命中、不存在；
-- [`AdminControllerTest`](../../oomall/product/src/test/java/cn/edu/xmu/oomall/product/controller/AdminControllerTest.java)：管理员查询、允许销售、禁售及资源不存在。
-
-这些用例是最低线，不照搬固定数据库 ID。每个测试自行准备 Fixture，并同时断言 HTTP Status、业务码、响应字段和数据库状态。删除/取消销售项涉及消息的用例，还要覆盖发送失败后本地事实是否可恢复。
+每个测试自行准备 Fixture，并同时断言 HTTP Status、业务码、响应字段和数据库状态。
 
 **独立微服务判断：**是。使用假的 `ShopClient` 后，`product-service` 可只连接自己的 MySQL 独立验收。
 
 ## 7. 实验 4：`product` 库存与 Redis 缓存
 
-### 7.1 为什么现在引入 Redis
+### 7.1 本阶段边界
 
-商品详情读多写少，若每次都访问 MySQL，会产生重复查询。此时才引入 Redis 保存短期商品详情缓存。库存仍以 MySQL 为准：缓存可以被删除或过期，不能成为唯一库存来源。
+本实验不新增面向顾客或商户的库存修改 API。库存只能由后续的 `prodorder-service` 通过 Product 的内部 API 修改；商户填写初始库存、修改草稿商品库存仍属于实验 3 的管理功能。
 
-### 7.2 库存原子性
+商品详情读多写少，若每次都访问 MySQL，会产生重复查询。此时引入 Redis 保存短期商品详情缓存。库存、价格和商品状态的事实来源始终是 MySQL：Redis 可以被删除、过期或清空，不能成为唯一库存来源。
 
-先读库存、在 Java 中减数量、再更新数据库，在并发下会超卖。扣减必须由一条条件 SQL 完成：
+### 7.2 本阶段 API
+
+所有 `/internal/**` API 仅允许受信任服务访问，调用时携带 `X-Internal-Service-Token`。不通过 Gateway 对顾客、商户浏览器暴露。
+
+| Method | 服务内 Path | 调用方 | 功能描述 | 成功响应 `data` | 主要失败 |
+| --- | --- | --- | --- | --- | --- |
+| POST | `/internal/products/deduct` | `prodorder-service` | 对一个订单中的多个商品原子扣减库存 | `DeductProductsResponse` | 参数非法、商品不存在、不可购买、库存不足、操作参数冲突 |
+| POST | `/internal/products/restore` | `prodorder-service` 或后续订单取消事件消费者 | 按原扣减操作幂等归还库存 | `RestoreProductsResponse` | 参数非法、原扣减不存在、订单号不匹配、操作参数冲突 |
+| GET | `/products/{productId}` | 顾客 | 读取公开商品详情；本 API 内部使用 Redis 缓存 | `PublicProductView` | 商品不存在、未上线 |
+
+#### 7.2.1 扣减库存
+
+请求体 `DeductProductsRequest`：
+
+```json
+{
+  "operationId": "deduct-order-20260923-0001",
+  "orderSn": "202609230001",
+  "items": [
+    { "productId": 101, "quantity": 2 },
+    { "productId": 102, "quantity": 1 }
+  ]
+}
+```
+
+字段含义：
+
+| 字段 | 类型 | 约束 | 用途 |
+| --- | --- | --- | --- |
+| `operationId` | String | 非空、全局唯一、最长 64 | 本次扣减操作的幂等键，由调用方生成；重试必须复用同一值 |
+| `orderSn` | String | 非空、最长 64 | 订单号，用于审计和校验归还请求 |
+| `items` | List | 非空，商品 ID 不可重复 | 本次订单需要扣减的商品集合 |
+| `items[].productId` | Long | 正整数 | 商品 ID |
+| `items[].quantity` | Integer | 大于 0 | 需要扣减的数量 |
+
+成功返回 `DeductProductsResponse`：
+
+```json
+{
+  "operationId": "deduct-order-20260923-0001",
+  "orderSn": "202609230001",
+  "alreadyProcessed": false
+}
+```
+
+若调用方因网络超时重试相同请求，并且 `operationId`、`orderSn`、`items` 完全一致，返回同一成功结果但 `alreadyProcessed` 为 `true`，库存不得再次减少。相同 `operationId` 携带不同参数返回 `409 STOCK_OPERATION_CONFLICT`，不能猜测调用方的意图。
+
+错误约定：
+
+| 业务码 | HTTP Status | 触发条件 |
+| --- | --- | --- |
+| `FIELD_INVALID` | 400 | `operationId`、`orderSn`、商品 ID 或数量不合法；商品重复出现 |
+| `PRODUCT_NOT_FOUND` | 404 | 任一商品不存在 |
+| `PRODUCT_NOT_PURCHASABLE` | 409 | 任一商品不是 `ONLINE` |
+| `STOCK_NOT_ENOUGH` | 409 | 任一商品可售库存小于请求数量 |
+| `STOCK_OPERATION_CONFLICT` | 409 | 已存在的 `operationId` 对应不同参数 |
+
+#### 7.2.2 归还库存
+
+取消订单或创建订单补偿时，调用方不再传商品数量，而是引用成功的原扣减操作：
+
+```json
+{
+  "operationId": "restore-order-20260923-0001",
+  "sourceOperationId": "deduct-order-20260923-0001"
+}
+```
+
+成功返回 `RestoreProductsResponse`：
+
+```json
+{
+  "operationId": "restore-order-20260923-0001",
+  "orderSn": "202609230001",
+  "alreadyProcessed": false
+}
+```
+
+`sourceOperationId` 必须引用一条 `DEDUCT` 记录。该记录已保存商品、数量和订单号，Product 因而能按原值归还，调用方不会因传错数量或订单号制造库存错误。每条扣减记录只能被归还一次，数据库唯一索引会在并发请求时兜底阻止重复归还。
+
+| 业务码 | HTTP Status | 触发条件 |
+| --- | --- | --- |
+| `FIELD_INVALID` | 400 | 字段为空或格式不合法 |
+| `STOCK_OPERATION_NOT_FOUND` | 404 | 找不到 `sourceOperationId` 对应的成功扣减记录 |
+| `STOCK_OPERATION_CONFLICT` | 409 | 来源不是扣减记录、该扣减已归还，或操作 ID 重复 |
+
+### 7.3 数据表与对象模型
+
+实验 4 新建 `V2__add_stock_operation_and_version.sql`。不要回头修改已经在数据库执行过的 V1 迁移。先为已有商品表新增版本列：
 
 ```sql
-UPDATE goods_onsale
-SET quantity = quantity - #{quantity},
-    version = version + 1,
-    gmt_modified = CURRENT_TIMESTAMP
-WHERE id = #{onsaleId}
-  AND quantity >= #{quantity}
-  AND status = #{onSaleStatus};
+ALTER TABLE goods_product
+    ADD COLUMN version BIGINT NOT NULL DEFAULT 0 AFTER status;
 ```
 
-受影响行数为 0 时，再区分销售项不存在和库存不足。归还库存使用 `stock_operation_record(operation_id, order_sn, operation_type, ...)` 唯一键防止重复归还；`operation_id` 由调用方提供。
+再创建库存操作记录表：
 
-OOMALL [`OnsaleService.incrQuantity`](../../oomall/product/src/main/java/cn/edu/xmu/oomall/product/application/OnsaleService.java) 展示了库存不足异常和修改后的缓存删除：
+```sql
+CREATE TABLE stock_operation_record (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    operation_id VARCHAR(64) NOT NULL,
+    order_sn VARCHAR(64) NOT NULL,
+    operation_type VARCHAR(16) NOT NULL,
+    source_operation_id VARCHAR(64) NULL,
+    payload JSON NOT NULL,
+    gmt_create TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_stock_operation_id (operation_id),
+    KEY idx_stock_operation_source (source_operation_id)
+);
+```
+
+`operation_type` 只允许 `DEDUCT`、`RESTORE`。`payload` 保存扣减时的标准化商品项 JSON；归还时保存引用关系。库存操作记录是幂等和审计依据，不是 Redis 缓存。
+
+建议新增以下 Java 对象：
+
+| 类型 | 建议名称 | 职责 |
+| --- | --- | --- |
+| Web DTO | `DeductProductsRequest`、`DeductItemRequest`、`RestoreProductsRequest` | 反序列化和 Bean Validation |
+| 内部响应 DTO | `DeductProductsResponse`、`RestoreProductsResponse` | 向调用方说明操作 ID 和是否已处理 |
+| Domain/Record | `StockOperation`、`StockOperationType` | 表示已完成的库存操作 |
+| MyBatis 接口 | `StockOperationRepository` | 查询、插入库存操作记录 |
+| 缓存 Adapter | `ProductDetailCache` | 封装 Redis Key、JSON 序列化、TTL、删除 |
+
+### 7.4 扣减与归还实现流程
+
+#### 7.4.1 Repository 与 MyBatis XML
+
+在 `ProductRepository` 增加条件更新方法：
 
 ```java
-Integer newQuantity = onsale.getQuantity() + quantity;
-if (newQuantity < 0) {
-    throw new BusinessException(ReturnNo.GOODS_STOCK_SHORTAGE);
-}
-String key = product.updateOnsale(newOnsale, platformUser);
-redisUtil.del(key);
+int deductStock(Long productId, Integer quantity, Instant updatedAt);
+int restoreStock(Long productId, Integer quantity, Instant updatedAt);
 ```
 
-这个片段可参考业务错误与缓存失效，但其 Java 读改写不是并发扣库存方案，tiny-oomall 必须使用上面的条件更新。
+`deductStock` 对应的 XML 必须是一条条件更新，不能在 Java 中先读取库存：
 
-### 7.3 Cache Aside
+```sql
+UPDATE goods_product
+SET stock = stock - #{quantity},
+    version = version + 1,
+    gmt_modified = #{updatedAt}
+WHERE id = #{productId}
+  AND stock >= #{quantity}
+  AND status = 'ONLINE';
+```
 
-商品详情查询：先读 `product:detail:{onsaleId}`；未命中则查 MySQL，将可公开的 DTO 写入带随机抖动的 TTL。修改商品、改价、上下架、扣减或归还库存后删除缓存。删除失败记录告警，短 TTL 是最后保护，不在数据库事务中假装 Redis 与 MySQL 可以同时提交。
+`restoreStock` 只增加原来成功扣减的数量：
 
-### 7.4 测试与验收
+```sql
+UPDATE goods_product
+SET stock = stock + #{quantity},
+    version = version + 1,
+    gmt_modified = #{updatedAt}
+WHERE id = #{productId};
+```
 
-- 100 个线程争抢 10 件库存，成功总量必须恰好为 10，库存不能小于 0；
-- 同一个 `operation_id` 归还两次，库存只增加一次；
-- 第一次详情查询访问 MySQL，第二次命中 Redis；修改后缓存被删除；
-- Redis 停止时，详情可降级查 MySQL；扣库存结果不受 Redis 影响；
-- 测试不能 Mock 掉所有 Redis 行为：缓存集成测试使用 Redis Testcontainer。
+为区分“商品不存在、未上线、库存不足”，Service 在条件更新影响行数为 `0` 后，再查询一次商品状态并映射为对应业务错误。这个额外查询只发生在失败路径，不参与扣减判定。
+
+#### 7.4.2 Service 事务边界
+
+在 `ProductService` 新增两个内部用例：
+
+```java
+@Transactional
+public DeductProductsResponse deductProducts(DeductProductsRequest request)
+
+@Transactional
+public RestoreProductsResponse restoreProducts(RestoreProductsRequest request)
+```
+
+扣减步骤：
+
+1. 校验请求字段，检查 `items` 没有重复商品。
+2. 查询 `operationId`；存在且参数相同则返回 `alreadyProcessed: true`，不同则抛冲突。
+3. 插入一条 `DEDUCT` 操作记录，依赖唯一索引处理并发重复请求。
+4. 逐项调用 `deductStock`；任一项影响行数为 `0` 就抛业务异常。
+5. 事务提交后删除每个商品详情缓存。
+
+第 3 至第 4 步处在同一个 MySQL 事务中。任一商品扣减失败时，操作记录和此前已扣减的商品都会回滚，因此多商品请求没有“扣了一半”的结果。
+
+归还步骤：
+
+1. 校验归还 `operationId`，重复请求按幂等结果返回。
+2. 根据 `sourceOperationId` 读取原 `DEDUCT` 记录，并从中取得订单号与商品明细。
+3. 插入一条 `RESTORE` 操作记录，依赖唯一索引防止并发重复归还。
+4. 按原扣减记录中的商品和数量逐项执行 `restoreStock`。
+5. 事务提交后删除涉及商品的详情缓存。
+
+缓存删除不能与 MySQL 放进一个伪事务。删除 Redis 失败时记录告警，不回滚已经正确提交的库存事实；TTL 会降低陈旧缓存的最长存活时间。
+
+### 7.5 商品详情 Cache Aside 实现
+
+缓存只接入现有公开详情 API `GET /products/{productId}`，不增加 `/cache/**` API。Controller 仍然调用 `ProductService.getOnlineProduct(productId)`；缓存细节留在 Service 和 `ProductDetailCache` 中。
+
+建议缓存内容为公开 DTO，而非 `Product` Entity：
+
+```java
+public record CachedProductDetail(
+        Long productId, Long shopId, String name, String description,
+        Long price, Integer stock) {
+}
+```
+
+读取流程：
+
+```text
+GET /products/{productId}
+    -> ProductDetailCache.get(productId)
+    -> 命中：反序列化 CachedProductDetail 并返回
+    -> 未命中：MySQL 查询 ONLINE Product
+             -> 不存在或未上线：统一返回 404 PRODUCT_NOT_FOUND，不写缓存
+             -> 转换为 CachedProductDetail
+             -> Redis SET product:detail:{productId} JSON EX ttl
+             -> 返回
+```
+
+推荐 TTL 为 10 分钟，并在每次写入时增加 0 至 60 秒随机抖动，避免大量 Key 同时过期。缓存 Key 固定为：
+
+```text
+product:detail:{productId}
+```
+
+以下 MySQL 写操作成功提交后都必须调用 `ProductDetailCache.evict(productId)`：商品详情修改、审核、上架、下架、库存扣减、库存归还。缓存未命中或 Redis 不可用时，公开详情允许降级查询 MySQL；Redis 故障不能阻止库存扣减和归还。
+
+### 7.6 Controller 与配置改动
+
+新增 `InternalProductController`，负责接收两条内部库存 API、校验内部服务令牌、调用 `ProductService`，不直接调用 Repository。建议路径如下：
+
+```java
+@PostMapping("/internal/products/deduct")
+ApiResponse<DeductProductsResponse> deduct(@Valid @RequestBody DeductProductsRequest request)
+
+@PostMapping("/internal/products/restore")
+ApiResponse<RestoreProductsResponse> restore(@Valid @RequestBody RestoreProductsRequest request)
+```
+
+在 `application.yaml` 增加可覆盖的缓存配置：
+
+```yaml
+product:
+  cache:
+    detail-ttl: PT10M
+    detail-ttl-jitter-seconds: 60
+```
+
+继续复用当前 Redis 连接配置。`StringRedisTemplate` 可以完成第一版实现；缓存对象建议使用项目统一 `ObjectMapper` 转为 JSON 后存储，不直接使用 Java 原生序列化。
+
+### 7.7 测试与验收
+
+| 测试层级 | 必须覆盖 |
+| --- | --- |
+| Domain Unit | 商品库存数量不能为负；非法数量被拒绝 |
+| MySQL Integration | 条件更新成功、库存不足、未上线商品、100 个线程争抢 10 件库存、失败时多商品事务回滚 |
+| 幂等 Integration | 重复扣减和重复归还只改变库存一次；相同操作 ID 不同参数返回冲突 |
+| Redis Integration | 首次详情查询写缓存、再次查询命中缓存、任一写操作后缓存删除、TTL 生效 |
+| 故障测试 | Redis 停止时详情降级 MySQL；扣减和归还仍正确；MySQL 失败时不留下操作记录 |
+| Internal API | 无内部令牌或令牌错误返回 401；请求字段、业务码和 `data` 字段符合本节约定 |
+
+并发测试必须使用真实 MySQL Testcontainer，缓存测试必须使用真实 Redis Testcontainer；只 Mock Repository 或 Redis 无法证明条件更新、唯一索引与 TTL 的行为。
 
 **独立微服务判断：**仍是 `product-service` 的内部能力，不拆成库存服务或缓存服务。
 
@@ -661,21 +827,21 @@ redisUtil.del(key);
 
 ### 8.1 业务结果
 
-已登录顾客可加入销售项、修改数量、删除和查看购物车。购物车按 `customer_id + onsale_id` 唯一；重复加购累加数量。购物车价格只是最近一次展示快照，下单时必须重新向商品服务确认价格、库存和可售状态。
+已登录顾客可加入商品、修改数量、删除和查看购物车。购物车按 `customer_id + product_id` 唯一；重复加购累加数量。购物车价格只是最近一次展示快照，下单时必须重新向商品服务确认价格、库存和可售状态。
 
-`customer_cart` 沿用 `id, customer_id, quantity, price` 与审计字段；将 OOMALL 的 `product_id` 调整为主指导书既定的 `onsale_id`，因为顾客购买的是销售项。
+`customer_cart` 使用 `id, customer_id, product_id, quantity, price` 与审计字段。顾客购买的是店铺自己的商品，因此直接保存 `product_id`。
 
 ### 8.2 编码前确定 API
 
-OOMALL 当前仓库没有 Customer Controller，因此购物车接口属于闭环补充。表名和主要字段来自 OOMALL `customer_cart`，但使用 `onsale_id` 指向真正可购买的销售项。
+OOMALL 当前仓库没有 Customer Controller，因此购物车接口属于闭环补充。表名和主要字段来自 OOMALL `customer_cart`，使用 `product_id` 指向可购买商品。
 
 | Method | 服务内 Path | 功能描述 | 请求与结果 | 必须实现的逻辑 | 主要失败 |
 | --- | --- | --- | --- | --- | --- |
 | GET | `/cart/items` | 查看当前顾客的购物车 | 返回当前顾客全部购物车项和最新展示信息 | 按 customerId 查询；批量调用 ProductBrief，更新返回中的价格/可售状态，不在查询中偷偷改成交事实 | 未登录、ProductClient 超时 |
-| POST | `/cart/items` | 将销售项加入购物车或累加数量 | onsaleId、quantity；201/200 返回合并后的项 | 查询销售项可购买状态；相同 customerId+onsaleId 已存在则原子累加 | 商品不存在/下架、数量非法或超过 maxQuantity |
-| PUT | `/cart/items/{id}` | 修改购物车中一项的数量 | quantity；返回修改后项 | 以 id+当前 customerId 查询；quantity 必须大于 0；重新检查销售项 | 越权、商品不可售、数量非法 |
+| POST | `/cart/items` | 将商品加入购物车或累加数量 | productId、quantity；201/200 返回合并后的项 | 查询商品可购买状态；相同 customerId+productId 已存在则原子累加 | 商品不存在/下架、数量非法 |
+| PUT | `/cart/items/{id}` | 修改购物车中一项的数量 | quantity；返回修改后项 | 以 id+当前 customerId 查询；quantity 必须大于 0；重新检查商品 | 越权、商品不可售、数量非法 |
 | DELETE | `/cart/items/{id}` | 移除购物车中的一项 | 204 | 只删除当前顾客的项；重复删除按幂等成功或统一 404，契约确定后不得混用 | 越权 |
-| POST | `/internal/cart/selections` | 向订单服务提供选中购物车项 | customerId、cartItemIds；返回 CartSelection | 校验所有项属于该顾客，返回 onSaleId 与数量；不给订单可信价格 | 项不存在、客户不匹配 |
+| POST | `/internal/cart/selections` | 向订单服务提供选中购物车项 | customerId、cartItemIds；返回 CartSelection | 校验所有项属于该顾客，返回 productId 与数量；不给订单可信价格 | 项不存在、客户不匹配 |
 
 ### 8.3 服务协作
 
@@ -685,8 +851,8 @@ sequenceDiagram
     participant CU as customer-service
     participant PC as ProductClient
     participant DB as Customer MySQL
-    C->>CU: 加入 onsaleId × quantity
-    CU->>PC: 获取可购买销售项
+    C->>CU: 加入 productId × quantity
+    CU->>PC: 获取可购买商品
     PC-->>CU: id、名称、当前价、可售状态
     alt 可购买
         CU->>DB: 插入或累加购物车项
@@ -704,7 +870,7 @@ sequenceDiagram
 - API：重复加购、改数量、删除、空购物车；
 - 明确验证改变购物车 `price` 不会影响下一实验中的订单成交价。
 
-由于 OOMALL 无可参考的购物车 Controller Test，本阶段沿用其其他模块的 `@SpringBootTest + @AutoConfigureMockMvc + @Transactional` 测试结构，而不是沿用测试数据。每个 API 至少覆盖成功、未登录、越权、参数边界和 ProductClient 失败；Repository Test 必须验证 `(customer_id, onsale_id)` 唯一键在并发加购时仍成立。
+由于 OOMALL 无可参考的购物车 Controller Test，本阶段沿用其其他模块的 `@SpringBootTest + @AutoConfigureMockMvc + @Transactional` 测试结构，而不是沿用测试数据。每个 API 至少覆盖成功、未登录、越权、参数边界和 ProductClient 失败；Repository Test 必须验证 `(customer_id, product_id)` 唯一键在并发加购时仍成立。
 
 **独立微服务判断：**是。`ProductClient` 用 WireMock 替代即可独立测试。购物车属于 `customer-service`，不单独拆服务。
 
@@ -712,7 +878,7 @@ sequenceDiagram
 
 ### 9.1 业务结果
 
-顾客选择同一店铺的购物车项和地址创建订单。系统重新确认销售项，在本地事务中写订单与订单项，并通过商品内部接口扣库存。若选择项来自多个店铺，本次请求直接拒绝，由客户端分组后分别下单。顾客可以在待支付状态主动取消；超时任务可取消逾期订单；商户发货；顾客确认收货。
+顾客选择同一店铺的购物车项和地址创建订单。系统重新确认商品，在本地事务中写订单与订单项，并通过商品内部接口扣库存。若选择项来自多个店铺，本次请求直接拒绝，由客户端分组后分别下单。顾客可以在待支付状态主动取消；超时任务可取消逾期订单；商户发货；顾客确认收货。
 
 ### 9.2 编码前确定 API
 
@@ -753,7 +919,7 @@ product_amount, status, payment_deadline, shipped_at, completed_at,
 request_id, audit fields
 
 order_item:
-id, order_id, onsale_id, product_id, product_name, price, quantity,
+id, order_id, product_id, product_name, price, quantity,
 gmt_create
 ```
 
@@ -779,7 +945,7 @@ sequenceDiagram
     participant DB as Order MySQL
     C->>O: cartIds、addressId、requestId
     O->>CC: 读取本人的购物车与地址快照
-    O->>PC: 校验销售项并取得成交快照
+    O->>PC: 校验商品并取得成交快照
     O->>PC: 按 orderSn 原子扣库存
     alt 扣减全部成功
         O->>DB: 事务写 order_order 与 order_item
@@ -951,7 +1117,7 @@ public RocketMQLocalTransactionState checkLocalTransaction(Message msg) {
 
 MySQL 适合保存商品和库存事实，但包含匹配、中文分词、相关性排序不是其主要能力。商品数量和搜索需求出现后，引入 Elasticsearch 建立可重建的查询投影。搜索结果用于“找到候选商品”，商品详情、价格和库存仍由 `product-service` 确认。
 
-索引文档至少包含：`onsaleId, productId, shopId, name, price, purchasable, aggregateVersion`。只有可售商品进入公开搜索结果。
+索引文档至少包含：`productId, shopId, name, price, purchasable, aggregateVersion`。只有上线且有库存的商品进入公开搜索结果。
 
 OOMALL 的 [`ProductEs`](../../oomall/elasticsearch/src/main/java/cn/edu/xmu/oomall/elasticsearch/mapper/po/ProductEs.java) 展示了索引与字段映射：
 
@@ -974,7 +1140,7 @@ OOMALL [`InternalProductController`](../../oomall/elasticsearch/src/main/java/cn
 
 | Method | 服务内 Path | 角色 | 功能描述 | 必须实现的逻辑 | 主要失败 | 来源 |
 | --- | --- | --- | --- | --- | --- | --- |
-| GET | `/products` | 匿名 | 按关键词搜索可购买商品 | name 必填；shopId 可选；分页搜索，仅返回可售 OnSale ID 和必要展示字段 | name 空、分页非法、ES 不可用 | OOMALL `/internal/products` 适配 |
+| GET | `/products` | 匿名 | 按关键词搜索可购买商品 | name 必填；shopId 可选；分页搜索，仅返回可购买 Product ID 和必要展示字段 | name 空、分页非法、ES 不可用 | OOMALL `/internal/products` 适配 |
 | POST | `/internal/products/rebuild` | 平台管理员 | 创建商品搜索索引重建任务 | 从 product 分页取 Snapshot，写新索引，校验后切换 Alias；记录任务状态 | 已有任务、ProductClient/ES 失败 | 闭环补充 |
 | GET | `/internal/products/rebuild/{taskId}` | 平台管理员 | 查询索引重建任务的进度和结果 | 返回总数、成功数、失败数和当前状态 | 任务不存在 | 闭环补充 |
 
@@ -1010,8 +1176,8 @@ OOMALL 用例 `testSearchProductsWithAllParams`、`testSearchProductsByNameOnly`
 /api/auth/**、/api/customers/**、/api/addresses/**、/api/cart/** → customer
 /api/shops/*/orders/**、/api/orders/**                          → prodorder
 /api/shops/**                                                   → shop
-/api/products/**、/api/draftproducts/**、/api/onsales/**、
-/api/categories/**                                              → product
+/api/products/**、/api/merchant/products/**、
+/api/product-review-queue/**                                    → product
 /api/payments/**                                                → payment
 /api/search/products                                            → elasticsearch
 ```
@@ -1075,7 +1241,7 @@ sequenceDiagram
     participant P as Payment/FakePay
     M->>G: 申请店铺
     A->>G: 批准店铺
-    M->>G: 提交商品与销售项
+    M->>G: 创建并上线商品
     A->>G: 审核商品
     M->>G: 上架
     C->>G: 搜索并加入购物车
@@ -1147,7 +1313,7 @@ OOMALL 是实现参考，不是逐文件复制模板。阅读一个模块时按�
 | --- | --- | --- |
 | `core` | [`core`](../../oomall/core/src/main/java/cn/edu/xmu/javaee/core) | 错误、响应、用户上下文、切面 |
 | `shop` | [`Shop.java`](../../oomall/shop/src/main/java/cn/edu/xmu/oomall/shop/dao/bo/Shop.java) | 状态迁移与商户归属 |
-| `product` | [`Product.java`](../../oomall/product/src/main/java/cn/edu/xmu/oomall/product/model/Product.java)、[`OnSale.java`](../../oomall/product/src/main/java/cn/edu/xmu/oomall/product/model/OnSale.java) | 商品与销售项的职责 |
+| `product` | [`Product.java`](../../oomall/product/src/main/java/cn/edu/xmu/oomall/product/model/Product.java) | 店铺商品、状态与库存职责 |
 | `prodorder` | [`prodorder`](../../oomall/prodorder/src/main/java/cn/edu/xmu/oomall/order) | 订单快照、边界和消息接口；注意部分未完成 |
 | `payment` | [`payment/domain`](../../oomall/payment/src/main/java/cn/edu/xmu/oomall/payment/domain) | 支付状态、Adapter 与 Repository |
 | `elasticsearch` | [`elasticsearch`](../../oomall/elasticsearch/src/main/java/cn/edu/xmu/oomall/elasticsearch) | 索引映射和搜索查询 |

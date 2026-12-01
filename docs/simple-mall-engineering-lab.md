@@ -29,7 +29,7 @@ flowchart LR
 | --- | --- |
 | 顾客 | 注册、登录、退出、个人资料、收货地址 |
 | 店铺 | 商户申请，平台管理员批准、拒绝、暂停和恢复 |
-| 商品 | 类目、商品申请与审核、销售价格、库存、销售期、上下架 |
+| 商品 | 商品申请与审核、价格、库存、上下架 |
 | 商品查询 | 在售列表、详情、关键词搜索 |
 | 购物车 | 加入、修改数量、删除、查询 |
 | 订单 | 创建、查询、取消待付款订单 |
@@ -49,7 +49,7 @@ flowchart LR
 | **core** | 统一响应、异常、身份上下文、审计、事件基类 | 无业务库 | Java 21、Spring Web、Validation |
 | **customer** | 顾客、地址、Session、购物车 | customer_customer、customer_address、customer_cart | Spring Boot、MySQL、Redis、Spring Security |
 | **shop** | 店铺申请、审核和经营状态 | shop_shop | Spring Boot、MySQL |
-| **product** | 类目、商品、销售项、价格、库存、商品事实查询 | goods_category、goods_product、goods_onsale | Spring Boot、MySQL、Redis、RocketMQ |
+| **product** | 店铺商品、价格、库存、商品事实查询 | goods_product | Spring Boot、MySQL、Redis、RocketMQ |
 | **prodorder** | 订单、订单项、快照、取消、付款、发货、收货状态 | order_order、order_item | Spring Boot、MySQL、RocketMQ |
 | **payment** | 支付单、FakePay、回调幂等和状态查询 | payment_pay_trans | Spring Boot、MySQL、Redis、RocketMQ |
 | **elasticsearch** | 商品搜索投影与关键词检索 | product 索引 | Spring Boot、Elasticsearch、RocketMQ |
@@ -165,7 +165,7 @@ public record CurrentUser(Long id, Role role, String tokenId) {
 | AUTH_INVALID_CREDENTIAL | 401 | 登录凭据错误 |
 | RESOURCE_FORBIDDEN | 403 | 无权操作资源 |
 | SHOP_NOT_ACTIVE | 409 | 店铺不能经营 |
-| PRODUCT_NOT_ON_SALE | 409 | 销售项不可购买 |
+| PRODUCT_NOT_PURCHASABLE | 409 | 商品不可购买 |
 | STOCK_NOT_ENOUGH | 409 | 库存不足 |
 | ORDER_STATE_INVALID | 409 | 订单状态不允许操作 |
 | PAYMENT_AMOUNT_MISMATCH | 409 | 支付金额不一致 |
@@ -180,7 +180,7 @@ public record CurrentUser(Long id, Role role, String tokenId) {
 - Token 为随机字符串并设置 TTL；
 - 顾客维护自己的收货地址；
 - 顾客管理自己的购物车；
-- 同一顾客、同一销售项只有一个购物车项；
+- 同一顾客、同一商品只有一个购物车项；
 - 购物车价格只用于展示，下单重新取价。
 
 ### 4.2 领域模型
@@ -216,7 +216,7 @@ classDiagram
     class CartItem {
         +Long id
         +Long customerId
-        +Long onSaleId
+        +Long productId
         +int quantity
         +long displayedPrice
         +merge(quantity)
@@ -234,7 +234,7 @@ classDiagram
 | --- | --- | --- |
 | Customer | id、mobile、passwordHash、name、status | register、verifyPassword、changeProfile、disable |
 | CustomerAddress | id、customerId、consignee、mobile、address、defaultAddress | create、change、setDefault、belongsTo |
-| CartItem | id、customerId、onSaleId、quantity、displayedPrice、version | create、merge、changeQuantity、priceChanged |
+| CartItem | id、customerId、productId、quantity、displayedPrice、version | create、merge、changeQuantity、priceChanged |
 | CustomerApplicationService | CustomerRepository、SessionStore、PasswordEncoder | register、login、logout、profile |
 | AddressApplicationService | AddressRepository | create、update、delete、list、getOwnedSnapshot |
 | CartApplicationService | CartRepository、ProductClient | add、change、remove、list |
@@ -265,13 +265,13 @@ sequenceDiagram
     participant Cart as customer
     participant P as product
 
-    C->>Cart: 加入 onSaleId、quantity
+    C->>Cart: 加入 productId、quantity
     Cart->>P: 查询展示快照
     alt 不可购买
         P-->>Cart: 原因
         Cart-->>C: 拒绝
     else 可购买
-        P-->>Cart: name、price、maxQuantity
+        P-->>Cart: name、price、可购买状态
         Cart->>Cart: 新增或合并
         Cart-->>C: 更新后的购物车
     end
@@ -287,7 +287,7 @@ customer_address:
 id, customer_id, consignee, mobile, address, be_default, audit fields
 
 customer_cart:
-id, customer_id, onsale_id, quantity, price, version, audit fields
+id, customer_id, product_id, quantity, price, version, audit fields
 ~~~
 
 | Method | Path | 功能 |
@@ -360,11 +360,8 @@ status, reject_reason, auditor_id, audit_time, audit fields
 
 ### 6.1 功能
 
-- 类目管理；
-- 商户提交和修改商品；
-- 平台管理员审核、拒绝和禁售；
-- 商户创建销售项并设置价格、库存、限购和销售期；
-- 上下架；
+- 商户创建、修改和上下线自己的商品；
+- 平台管理员审核、拒绝和下线商品；
 - 顾客查询商品；
 - 为购物车提供展示快照；
 - 为订单提供成交快照；
@@ -379,48 +376,35 @@ classDiagram
     class Product {
         +Long id
         +Long shopId
-        +Long categoryId
         +String name
-        +long originalPrice
-        +String unit
+        +String description
+        +long price
+        +int stock
         +ProductStatus status
         +approve()
         +reject(reason)
-        +ban()
-        +allowSale()
-    }
-    class OnSale {
-        +Long id
-        +Long productId
-        +long price
-        +int quantity
-        +int maxQuantity
-        +Instant beginTime
-        +Instant endTime
-        +OnSaleStatus status
-        +activeAt(now)
         +deduct(quantity)
         +restore(quantity)
-        +offSale()
+        +online()
+        +offline()
     }
-    Product "1" *-- "0..*" OnSale
 ~~~
 
-Product 是商品资料，OnSale 是具有价格、库存和时间窗口的一次销售安排。
+Product 是某个店铺拥有的可售商品，价格、库存和上下线状态都属于 Product。
 
 ### 6.3 发布流程
 
 ~~~mermaid
 flowchart TD
-    A[商户提交商品] --> P[(PENDING_REVIEW)]
+    A[商户创建商品] --> P[(DRAFT)]
     P --> R[平台管理员审核]
     R --> D{结果}
     D -->|拒绝| X[(REJECTED)]
     X -->|修正重提| P
-    D -->|批准| OK[(APPROVED)]
-    OK --> S[商户设置价格、库存和销售期]
-    S --> O[(ON_SALE)]
-    O -->|下架/到期/售罄| OFF[(OFF_SALE)]
+    D -->|批准| OK[(OFFLINE)]
+    OK --> O[商户上线]
+    O --> S[(ONLINE)]
+    S -->|商户或管理员下线| OK
 ~~~
 
 ### 6.4 库存与缓存
@@ -428,12 +412,12 @@ flowchart TD
 库存扣减使用单条条件更新：
 
 ~~~sql
-UPDATE goods_onsale
-SET quantity = quantity - :requested,
+UPDATE goods_product
+SET stock = stock - :requested,
     version = version + 1
-WHERE id = :onSaleId
-  AND quantity >= :requested
-  AND status = :onSaleStatus;
+WHERE id = :productId
+  AND stock >= :requested
+  AND status = 'ONLINE';
 ~~~
 
 影响行数为 0 表示不可售或库存不足。归还库存以 orderSn 或 eventId 幂等。
@@ -444,22 +428,13 @@ WHERE id = :onSaleId
 
 | 类 | 属性 | 方法 |
 | --- | --- | --- |
-| Category | id、pid、name、status | create、rename、enable、disable |
-| Product | id、shopId、categoryId、name、originalPrice、unit、description、status | submit、revise、approve、reject、ban、allowSale |
-| OnSale | id、productId、price、quantity、maxQuantity、beginTime、endTime、status、version | create、activeAt、deduct、restore、offSale |
-| ProductApplicationService | Repository、ShopClient、Cache、Publisher | submit、review、createOnSale、offSale、detail、snapshots、deduct、restore |
+| Product | id、shopId、name、description、price、stock、status、version | create、revise、approve、reject、online、offline、deduct、restore |
+| ProductApplicationService | Repository、ShopClient、Cache、Publisher | create、revise、review、detail、snapshots、deduct、restore |
 
 ~~~text
-goods_category:
-id, pid, name, status, audit fields
-
 goods_product:
-id, shop_id, category_id, name, original_price, unit,
-description, status, reject_reason, auditor_id, audit_time, audit fields
-
-goods_onsale:
-id, product_id, price, quantity, max_quantity,
-begin_time, end_time, status, version, audit fields
+id, shop_id, name, description, price, stock, status,
+reject_reason, auditor_id, audit_time, version, audit fields
 
 stock_operation_record:
 operation_id, order_sn, operation_type, payload, gmt_create
@@ -469,19 +444,20 @@ operation_id, order_sn, operation_type, payload, gmt_create
 
 | Method | Path | 功能 |
 | --- | --- | --- |
-| POST/PUT | /api/merchant/products | 提交、修改商品 |
-| POST | /api/merchant/products/{id}/onsales | 创建销售项 |
-| PUT | /api/merchant/onsales/{id}/off | 下架 |
-| GET | /api/admin/products?status=PENDING_REVIEW | 待审核商品 |
-| PUT | /api/admin/products/{id}/review | 审核 |
-| PUT | /api/admin/products/{id}/ban | 禁售 |
-| GET | /api/products | 在售列表 |
-| GET | /api/products/{onSaleId} | 商品详情 |
-| POST | /internal/onsales/snapshots | 批量成交快照 |
-| POST | /internal/onsales/deduct | 条件扣库存 |
-| POST | /internal/onsales/restore | 幂等归还 |
+| POST | /api/products | 商户创建商品 |
+| GET/PUT | /api/merchant/products/{id} | 商户查看、修改自己的商品 |
+| GET | /api/merchant/products | 商户分页查看自己的商品 |
+| PUT | /api/merchant/products/{id}/online | 商户上线商品 |
+| PUT | /api/merchant/products/{id}/offline | 商户下线商品 |
+| GET | /api/product-review-queue | 管理员查看审核队列 |
+| PUT | /api/products/{id}/review | 管理员审核 |
+| PUT | /api/products/{id}/offline | 管理员下线商品 |
+| GET | /api/products、/api/products/{id} | 公开商品列表与详情 |
+| POST | /internal/products/snapshots | 批量成交快照 |
+| POST | /internal/products/deduct | 条件扣库存 |
+| POST | /internal/products/restore | 幂等归还 |
 
-验收覆盖店铺状态、商品审核、销售时间、商户归属、并发最后一件、重复归还、缓存命中与失效、Redis 故障降级和事件契约。
+验收覆盖店铺状态、商品审核、商户归属、并发最后一件、重复归还、缓存命中与失效、Redis 故障降级和事件契约。
 
 ## 7. elasticsearch 模块
 
@@ -491,7 +467,7 @@ operation_id, order_sn, operation_type, payload, gmt_create
 
 | 字段 | 类型 | 用途 |
 | --- | --- | --- |
-| onSaleId、productId、shopId | keyword | 标识与过滤 |
+| productId、shopId | keyword | 标识与过滤 |
 | name | text + keyword | 全文检索和排序 |
 | description | text | 全文检索 |
 | price | long | 展示和排序 |
@@ -555,7 +531,6 @@ classDiagram
         +complete()
     }
     class OrderItem {
-        +Long onSaleId
         +Long productId
         +String productName
         +long price
@@ -616,7 +591,7 @@ status, payment_deadline, shipped_at, completed_at,
 request_id, audit fields
 
 order_item:
-id, order_id, onsale_id, product_id,
+id, order_id, product_id,
 product_name, price, quantity, gmt_create
 
 event_consume_record:
@@ -761,8 +736,8 @@ Gateway 不暴露 /internal/**。它处理路由、CORS、Request ID、基础认
 | Contract | 提供者 | 使用者 | 字段 |
 | --- | --- | --- | --- |
 | ShopSnapshot | shop | product、prodorder | shopId、merchantId、status、canOperate |
-| ProductBrief | product | customer | onSaleId、name、currentPrice、purchasable |
-| ProductSnapshot | product | prodorder | onSaleId、productId、shopId、name、price、stock、purchasable |
+| ProductBrief | product | customer | productId、name、currentPrice、purchasable |
+| ProductSnapshot | product | prodorder | productId、shopId、name、price、stock、purchasable |
 | AddressSnapshot | customer | prodorder | consignee、mobile、address |
 | OrderPayable | prodorder | payment | orderSn、customerId、amount、status、deadline |
 
@@ -773,7 +748,7 @@ Nacos 服务名、Path、Method、字段和错误码由 Contract Test 固定。�
 ~~~text
 customer: customer_customer、customer_address、customer_cart
 shop: shop_shop
-product: goods_category、goods_product、goods_onsale、stock_operation_record
+product: goods_product、stock_operation_record
 prodorder: order_order、order_item、event_consume_record
 payment: payment_pay_trans、event_publish_record
 elasticsearch: product index
@@ -788,7 +763,7 @@ flowchart TD
     A[商户申请店铺] --> B[平台审核店铺]
     B --> C[商户提交商品]
     C --> D[平台审核商品]
-    D --> E[商户创建销售项]
+    D --> E[商户上线商品]
     E --> F[商品进入搜索索引]
     F --> G[顾客浏览并加入购物车]
     G --> H[创建订单并扣库存]
@@ -863,7 +838,7 @@ Kubernetes 包含 MySQL、Redis、RocketMQ NameServer/Broker、Nacos、Elasticse
 | ---: | --- | --- |
 | 1 | core、customer 注册登录和地址 | 身份、Session、地址归属 |
 | 2 | shop 申请、审核和治理 | ACTIVE 店铺 |
-| 3 | product 审核、销售项、库存和缓存 | 可购买商品与并发库存 |
+| 3 | product 审核、商品库存和缓存 | 可购买商品与并发库存 |
 | 4 | customer 购物车 | 合并、归属、变价 |
 | 5 | prodorder 创建、查询和取消 | 快照、幂等、补偿 |
 | 6 | payment、FakePay | 回调、查询、金额一致 |

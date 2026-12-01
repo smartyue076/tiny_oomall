@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | 1 | `core/customer` | ApiResponse、CurrentUser、Customer/Address/Session Port | Repository、Application Service、认证过滤器、地址归属测试 |
 | 2 | `shop` | Shop 状态和管理 API | 商户申请、平台审核、暂停恢复及状态测试 |
-| 3 | `product` | Product/OnSale/Snapshot、Stock Port、管理 API | 商品审核、上下架、条件扣减、Cache Aside 和并发测试 |
+| 3 | `product` | Product/Snapshot、Stock Port、管理 API | 商品审核、上下线、条件扣减、Cache Aside 和并发测试 |
 | 4 | `customer` | CartItem、ProductClient、Cart API | 合并购物车、归属检查、价格变化展示 |
 | 5 | `prodorder` | Order、AddressSnapshot、OrderItem 和跨服务 Port | 订单快照、幂等创建、取消归还库存、状态测试 |
 | 6 | `payment` | PayTrans、PayAdaptor、Fake Callback API | FakePay、金额校验、回调幂等和主动查询 |
