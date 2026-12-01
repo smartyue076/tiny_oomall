@@ -29,3 +29,6 @@ management:
 
 merchant:
   session-ttl: PT24H
+
+internal:
+  service-token: ${INTERNAL_SERVICE_TOKEN:tiny-oomall-internal}

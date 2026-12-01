@@ -2,6 +2,7 @@ package cn.edu.ecnu.oomall.shop.service;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
@@ -55,5 +56,13 @@ public class ShopService {
         long offset = (long) page * pageSize;
         List<Shop> shopsInPage = shops.findOnlineShopsQueue(pageSize, offset);
         return new PageImpl<>(shopsInPage, PageRequest.of(page, pageSize), total);
+    }
+
+    public Shop getShopByMerchantId(Long merchantId) {
+        Optional<Shop> optionalShop = shops.findByMerchantId(merchantId);
+        if (optionalShop.isEmpty()) {
+            throw new BusinessException("SHOP_NOT_FOUND", HttpStatus.NOT_FOUND, "shop not found");
+        }
+        return optionalShop.get();
     }
 }
