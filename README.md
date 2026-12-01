@@ -6,6 +6,8 @@ tiny-oomall 是一个覆盖需求、设计、实现、测试和部署的 Spring 
 
 ## 快速启动
 
+Windows 开发环境的安装检查、PowerShell 启动命令和测试步骤见 [Windows 本地开发](docs/windows-development.md)。
+
 `tiny-oomall` 根工程是 Maven 聚合工程，不是 Spring Boot 应用，不能在根目录执行 `mvn spring-boot:run`。当前可独立运行的业务模块是 `customer` 和 `shop`。
 
 先部署基础设施：
