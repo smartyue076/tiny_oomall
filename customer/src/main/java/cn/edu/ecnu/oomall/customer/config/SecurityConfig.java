@@ -1,21 +1,17 @@
 package cn.edu.ecnu.oomall.customer.config;
 
-import java.io.IOException;
-
+import jakarta.servlet.DispatcherType;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.stereotype.Component;
-
-import cn.edu.ecnu.oomall.core.auth.UserContext;
-import cn.edu.ecnu.oomall.customer.service.CustomerService;
-import jakarta.servlet.Filter;
-import jakarta.servlet.FilterChain;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.ServletRequest;
-import jakarta.servlet.ServletResponse;
-import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.HttpStatusEntryPoint;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 
 @Configuration
 public class SecurityConfig {
@@ -23,29 +19,28 @@ public class SecurityConfig {
     PasswordEncoder passwordEncoder() {
         return new BCryptPasswordEncoder();
     }
-}
 
-/** 从请求头解析 Session，并严格在请求结束时清理线程上下文。 */
-@Component
-class SessionFilter implements Filter {
-    private final CustomerService service;
-
-    SessionFilter(CustomerService service) {
-        this.service = service;
+    @Bean
+    HttpSessionSecurityContextRepository securityContexts() {
+        return new HttpSessionSecurityContextRepository();
     }
 
-    @Override
-    public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
-            throws IOException, ServletException {
-        try {
-            String id = ((HttpServletRequest) request).getHeader("X-Session-Id");
-            if (id != null && !id.isBlank()) {
-                UserContext.set(service.authenticate(id));
-            }
-            // 这不是“Filter 结束”，而是把请求继续交给后面的 Spring MVC，最终进入 Controller
-            chain.doFilter(request, response);
-        } finally {
-            UserContext.clear();
-        }
+    @Bean
+    SecurityFilterChain securityFilterChain(HttpSecurity http, HttpSessionSecurityContextRepository contexts)
+            throws Exception {
+        return http.securityContext(context -> context.securityContextRepository(contexts))
+                .requestCache(AbstractHttpConfigurer::disable)
+                .csrf(AbstractHttpConfigurer::disable)
+                .logout(AbstractHttpConfigurer::disable)
+                .exceptionHandling(errors -> errors.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(HttpMethod.POST, "/api/customers", "/api/auth/sessions").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/internal/customers/*/addresses/*",
+                                "/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+                        .requestMatchers("/api/addresses", "/api/addresses/**", "/api/auth/sessions/current")
+                                .hasRole("CUSTOMER")
+                        .anyRequest().denyAll())
+                .build();
     }
 }

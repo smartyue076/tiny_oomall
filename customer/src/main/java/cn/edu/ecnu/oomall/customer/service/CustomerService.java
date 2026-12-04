@@ -1,25 +1,17 @@
 package cn.edu.ecnu.oomall.customer.service;
 
-import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
-import java.util.UUID;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
-import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import cn.edu.ecnu.oomall.core.auth.Role;
-import cn.edu.ecnu.oomall.core.auth.UserToken;
 import cn.edu.ecnu.oomall.core.exception.BusinessException;
 import cn.edu.ecnu.oomall.customer.domain.Customer;
 import cn.edu.ecnu.oomall.customer.domain.CustomerAddress;
@@ -32,16 +24,10 @@ public class CustomerService {
     private final CustomerRepository customers;
     private final AddressRepository addresses;
     private final PasswordEncoder encoder;
-    private final StringRedisTemplate redis;
-    private final Duration ttl;
-    public CustomerService(CustomerRepository customers, AddressRepository addresses,
-                           PasswordEncoder encoder, StringRedisTemplate redis,
-                           @Value("${customer.session-ttl:PT24H}") Duration ttl) {
+    public CustomerService(CustomerRepository customers, AddressRepository addresses, PasswordEncoder encoder) {
         this.customers = customers;
         this.addresses = addresses;
         this.encoder = encoder;
-        this.redis = redis;
-        this.ttl = ttl;
     }
 
     public Customer register(String mobile, String password, String name) {
@@ -57,8 +43,7 @@ public class CustomerService {
         return customer;
     }
 
-    /** 校验凭据后仅将随机 Session ID 交给客户端，身份数据保存在 Redis。 */
-    public Session login(String mobile, String password) {
+    public Long login(String mobile, String password) {
         String trimmedMobile = mobile.trim();
         Optional<Customer> optionalCustomer = customers.findByMobile(trimmedMobile);
         if (optionalCustomer.isEmpty()) {
@@ -71,44 +56,7 @@ public class CustomerService {
         if (!encoder.matches(password, customer.getPassword())) {
             throw invalidCredential();
         }
-        UUID uuid = UUID.randomUUID();
-        String id = uuid.toString().replace("-", "");
-        try {
-            String sessionKey = key(id);
-            String sessionValue = customer.getId() + ":" + Role.CUSTOMER.name();
-            ValueOperations<String, String> values = redis.opsForValue();
-            values.set(sessionKey, sessionValue, ttl);
-        } catch (Exception exception) {
-            throw unavailable();
-        }
-        Instant expiresAt = Instant.now().plus(ttl);
-        Session session = new Session(id, expiresAt);
-        return session;
-    }
-
-    public void logout(String id) {
-        String sessionKey = key(id);
-        redis.delete(sessionKey); // 删除不存在的 Key 同样成功，保证退出幂等。
-    }
-
-    public UserToken authenticate(String id) {
-        try {
-            String sessionKey = key(id);
-            ValueOperations<String, String> values = redis.opsForValue();
-            String value = values.get(sessionKey);
-            if (value == null) {
-                throw new IllegalStateException("unauthenticated");
-            }
-            String[] parts = value.split(":");
-            Long customerId = Long.valueOf(parts[0]);
-            Role role = Role.valueOf(parts[1]);
-            UserToken token = new UserToken(customerId, role);
-            return token;
-        } catch (IllegalStateException exception) {
-            throw exception;
-        } catch (Exception exception) {
-            throw unavailable();
-        }
+        return customer.getId();
     }
 
     /** 设置新默认地址与清除旧默认地址必须处于同一个数据库事务。 */
@@ -164,19 +112,9 @@ public class CustomerService {
         return customerAddress;
     }
 
-    private String key(String id) {
-        return "session:" + id;
-    }
-
     private BusinessException invalidCredential() {
         return new BusinessException(
                 "AUTH_INVALID_CREDENTIAL", HttpStatus.UNAUTHORIZED, "invalid credential");
     }
 
-    private BusinessException unavailable() {
-        return new BusinessException(
-                "DEPENDENCY_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE, "session service unavailable");
-    }
-
-    public record Session(String id, Instant expiresAt) { }
 }

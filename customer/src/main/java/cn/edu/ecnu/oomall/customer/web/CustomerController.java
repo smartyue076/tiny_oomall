@@ -1,6 +1,7 @@
 package cn.edu.ecnu.oomall.customer.web;
 
-import java.time.Instant;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -20,9 +21,12 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import cn.edu.ecnu.oomall.core.api.ApiResponse;
-import cn.edu.ecnu.oomall.core.auth.Role;
-import cn.edu.ecnu.oomall.core.auth.UserContext;
-import cn.edu.ecnu.oomall.core.auth.UserToken;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
+import org.springframework.security.web.authentication.logout.SecurityContextLogoutHandler;
 import cn.edu.ecnu.oomall.customer.domain.Customer;
 import cn.edu.ecnu.oomall.customer.domain.CustomerAddress;
 import cn.edu.ecnu.oomall.customer.service.CustomerService;
@@ -39,7 +43,10 @@ import jakarta.validation.constraints.Size;
 public class CustomerController {
     private final CustomerService service;
 
-    public CustomerController(CustomerService service) {
+    private final HttpSessionSecurityContextRepository contexts;
+
+    public CustomerController(CustomerService service, HttpSessionSecurityContextRepository contexts) {
+        this.contexts = contexts;
         this.service = service;
     }
 
@@ -66,23 +73,32 @@ public class CustomerController {
 
     @PostMapping("/auth/sessions")
     @ResponseStatus(HttpStatus.CREATED)
-    ApiResponse<SessionView> login(@Valid @RequestBody LoginRequest request) {
-        CustomerService.Session session = service.login(request.mobile(), request.password());
-        return ApiResponse.ok(new SessionView(session.id(), session.expiresAt()));
+    ApiResponse<Void> login(@Valid @RequestBody LoginRequest credentials, HttpServletRequest request,
+                            HttpServletResponse response) {
+        Long customerId = service.login(credentials.mobile(), credentials.password());
+        // 多次登陆时作废旧会话
+        var previous = request.getSession(false);
+        if (previous != null) {
+            previous.invalidate();
+        }
+        var authentication = UsernamePasswordAuthenticationToken.authenticated(customerId, null,
+                List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER")));
+        var context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(authentication);
+        SecurityContextHolder.setContext(context);
+        contexts.saveContext(context, request, response);
+        return ApiResponse.ok(null);
     }
 
     @DeleteMapping("/auth/sessions/current")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    void logout(@RequestHeader("X-Session-Id") String sessionId) {
-        requireCustomer();
-        service.logout(sessionId);
+    void logout(HttpServletRequest request, HttpServletResponse response) {
+        new SecurityContextLogoutHandler().logout(request, response, SecurityContextHolder.getContext().getAuthentication());
     }
 
     @GetMapping("/addresses")
-    ApiResponse<Page<AddressView>> list(@RequestParam(defaultValue = "0") @Min(0) int page,
+    ApiResponse<Page<AddressView>> list(@AuthenticationPrincipal Long customerId, @RequestParam(defaultValue = "0") @Min(0) int page,
                                         @RequestParam(defaultValue = "10") @Min(1) @Max(100) int pageSize) {
-        UserToken token = requireCustomer();
-        Long customerId = token.userId();
         Page<CustomerAddress> addressPage = service.addresses(customerId, page, pageSize);
         List<AddressView> views = new ArrayList<>();
         for (CustomerAddress address : addressPage.getContent()) {
@@ -96,9 +112,7 @@ public class CustomerController {
 
     @PostMapping("/addresses")
     @ResponseStatus(HttpStatus.CREATED)
-    ApiResponse<AddressView> create(@Valid @RequestBody AddressRequest request) {
-        UserToken token = requireCustomer();
-        Long customerId = token.userId();
+    ApiResponse<AddressView> create(@AuthenticationPrincipal Long customerId, @Valid @RequestBody AddressRequest request) {
         CustomerAddress address = service.createAddress(customerId, request.consignee(),
                 request.mobile(), request.address(), request.beDefault());
         AddressView view = AddressView.of(address);
@@ -106,9 +120,7 @@ public class CustomerController {
     }
 
     @PutMapping("/addresses/{id}")
-    ApiResponse<AddressView> update(@PathVariable Long id, @Valid @RequestBody AddressRequest request) {
-        UserToken token = requireCustomer();
-        Long customerId = token.userId();
+    ApiResponse<AddressView> update(@AuthenticationPrincipal Long customerId, @PathVariable Long id, @Valid @RequestBody AddressRequest request) {
         CustomerAddress address = service.updateAddress(customerId, id, request.consignee(),
                 request.mobile(), request.address(), request.beDefault());
         AddressView view = AddressView.of(address);
@@ -117,9 +129,7 @@ public class CustomerController {
 
     @DeleteMapping("/addresses/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    void delete(@PathVariable Long id) {
-        UserToken token = requireCustomer();
-        Long customerId = token.userId();
+    void delete(@AuthenticationPrincipal Long customerId, @PathVariable Long id) {
         service.deleteAddress(customerId, id);
     }
 
@@ -133,14 +143,6 @@ public class CustomerController {
         CustomerAddress address = service.owned(customerId, id);
         AddressView view = AddressView.of(address);
         return ApiResponse.ok(view);
-    }
-
-    private UserToken requireCustomer() {
-        UserToken token = UserContext.require();
-        if (token.role() != Role.CUSTOMER) {
-            throw new IllegalStateException("unauthenticated");
-        }
-        return token;
     }
 
     public record RegisterRequest(@Pattern(regexp = "^1[3-9]\\d{9}$") String mobile,
@@ -158,7 +160,6 @@ public class CustomerController {
             return new CustomerView(id, mobile, name);
         }
     }
-    public record SessionView(String id, Instant expiresAt) { }
     public record AddressView(Long id, String consignee, String mobile, String address, boolean beDefault) {
         static AddressView of(CustomerAddress address) {
             Long id = address.getId();

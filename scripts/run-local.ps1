@@ -3,7 +3,8 @@ param(
     [string]$Module = 'customer',
     [int]$MysqlPort = 3307,
     [int]$RedisPort = 6380,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$DebugJvm
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,7 +23,9 @@ if (-not $SkipBuild) {
 $jar = Join-Path $projectRoot "$Module/target/$Module-$($pom.project.version).jar"
 if (-not (Test-Path -LiteralPath $jar)) { throw "Missing JAR: $jar" }
 
-foreach ($port in @($MysqlPort, $RedisPort)) {
+$requiredPorts = @($MysqlPort)
+if ($Module -ne 'customer') { $requiredPorts += $RedisPort }
+foreach ($port in $requiredPorts) {
     $client = New-Object System.Net.Sockets.TcpClient
     try {
         $connection = $client.ConnectAsync('127.0.0.1', $port)
@@ -44,7 +47,11 @@ try {
     $env:REDIS_HOST = '127.0.0.1'
     $env:REDIS_PORT = [string]$RedisPort
     Write-Host "Starting $Module. Press Ctrl+C to stop."
-    & $java -jar $runtimeJar
+    $jvmArgs = @()
+    if ($DebugJvm) {
+        $jvmArgs += '-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:5005'
+    }
+    & $java @jvmArgs -jar $runtimeJar
     if ($LASTEXITCODE -ne 0) { throw "$Module exited with code $LASTEXITCODE." }
 } finally {
     $env:SPRING_DATASOURCE_URL = $previousDatabase
