@@ -1,0 +1,74 @@
+package cn.edu.ecnu.oomall.product.web;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import cn.edu.ecnu.oomall.core.api.ApiResponse;
+import cn.edu.ecnu.oomall.core.exception.BusinessException;
+import cn.edu.ecnu.oomall.product.service.ProductService;
+import jakarta.validation.Valid;
+
+@RestController
+@RequestMapping("/api/internal")
+public class InternalProductController {
+    private final ProductService service;
+    private final String serviceToken;
+
+    public InternalProductController(
+            ProductService service,
+            @Value("${internal.service-token}") String serviceToken) {
+        this.service = service;
+        this.serviceToken = serviceToken;
+    }
+
+    @PostMapping("/products/deduct")
+    ApiResponse<DeductProductsResponse> deduct(
+            @Valid @RequestBody DeductProductsRequest request,
+            @RequestHeader(
+                    value = "X-Internal-Service-Token",
+                    required = false) String token) {
+        requireInternalToken(token);
+
+        DeductProductsResponse response = service.deductProducts(request);
+        return ApiResponse.ok(response);
+    }
+
+    @PostMapping("/products/restore")
+    ApiResponse<RestoreProductsResponse> restore(
+            @Valid @RequestBody RestoreProductsRequest request,
+            @RequestHeader(
+                    value = "X-Internal-Service-Token",
+                    required = false) String token) {
+        requireInternalToken(token);
+
+        RestoreProductsResponse response = service.restoreProducts(request);
+        return ApiResponse.ok(response);
+    }
+
+    private void requireInternalToken(String token) {
+        if (token == null) {
+            throw new BusinessException(
+                    "INTERNAL_AUTH_REQUIRED",
+                    HttpStatus.UNAUTHORIZED,
+                    "internal authentication required");
+        }
+
+        byte[] expected = serviceToken.getBytes(StandardCharsets.UTF_8);
+        byte[] actual = token.getBytes(StandardCharsets.UTF_8);
+
+        if (!MessageDigest.isEqual(expected, actual)) {
+            throw new BusinessException(
+                    "INTERNAL_AUTH_REQUIRED",
+                    HttpStatus.UNAUTHORIZED,
+                    "internal authentication required");
+        }
+    }
+}

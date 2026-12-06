@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.edu.ecnu.oomall.product.repository.StockOperationRepository">
+    <resultMap id="StockOperationResult" type="cn.edu.ecnu.oomall.product.domain.StockOperation">
+        <id property="id" column="id"/>
+        <result property="operationId" column="operation_id"/>
+        <result property="orderSn" column="order_sn"/>
+        <result property="operationType" column="operation_type"/>
+        <result property="sourceOperationId" column="source_operation_id"/>
+        <result property="items" column="items"/>
+    </resultMap>
+
+    <select id="existsByOperationId" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1
+            FROM stock_operation_record
+            WHERE operation_id = #{operationId}
+        )
+    </select>
+
+    <select id="existsBySourceOperationId" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1
+            FROM stock_operation_record
+            WHERE source_operation_id = #{sourceOperationId}
+        )
+    </select>
+
+    <select id="findByOperationId" resultMap="StockOperationResult">
+        SELECT id, operation_id, order_sn, operation_type, source_operation_id, items
+        FROM stock_operation_record
+        WHERE operation_id = #{operationId}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO stock_operation_record (
+            operation_id, order_sn, operation_type, source_operation_id, items)
+        VALUES (
+            #{operationId}, #{orderSn}, #{operationType}, #{sourceOperationId}, #{items})
+    </insert>
+</mapper>
