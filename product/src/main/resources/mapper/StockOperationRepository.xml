@@ -28,10 +28,19 @@
         )
     </select>
 
-    <select id="findByOperationId" resultMap="StockOperationResult">
+    <sql id="operationById">
         SELECT id, operation_id, order_sn, operation_type, source_operation_id, items
         FROM stock_operation_record
         WHERE operation_id = #{operationId}
+    </sql>
+
+    <select id="findByOperationId" resultMap="StockOperationResult">
+        <include refid="operationById"/>
+    </select>
+
+    <select id="findByOperationIdForShare" resultMap="StockOperationResult">
+        <include refid="operationById"/>
+        FOR SHARE
     </select>
 
     <insert id="insert" useGeneratedKeys="true" keyProperty="id">

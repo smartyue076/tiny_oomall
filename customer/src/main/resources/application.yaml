@@ -8,10 +8,6 @@ spring:
     password: ${CUSTOMER_DB_PASSWORD:tiny_oomall}
   flyway:
     enabled: true
-  data:
-    redis:
-      host: ${REDIS_HOST:localhost}
-      port: ${REDIS_PORT:6379}
 
 mybatis:
   mapper-locations: classpath*:mapper/*.xml
@@ -20,12 +16,16 @@ mybatis:
 
 server:
   port: 8081
+  servlet:
+    session:
+      timeout: 24h
+      tracking-modes: cookie
+      cookie:
+        http-only: true
+        same-site: lax
 
 management:
   endpoints:
     web:
       exposure:
         include: health,info
-
-customer:
-  session-ttl: PT24H

@@ -12,6 +12,11 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
 
+product:
+  cache:
+    detail-ttl: ${PRODUCT_CACHE_DETAIL_TTL:PT10M}
+    detail-ttl-jitter-seconds: ${PRODUCT_CACHE_DETAIL_TTL_JITTER_SECONDS:60}
+
 mybatis:
   mapper-locations: classpath*:mapper/*.xml
   configuration:

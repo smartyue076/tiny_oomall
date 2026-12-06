@@ -13,5 +13,7 @@ public interface StockOperationRepository {
 
     Optional<StockOperation> findByOperationId(@Param("operationId") String operationId);
 
+    Optional<StockOperation> findByOperationIdForShare(@Param("operationId") String operationId);
+
     int insert(StockOperation operation);
 }

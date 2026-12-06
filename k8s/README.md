@@ -8,21 +8,17 @@ kubectl -n tiny-oomall get pods
 kubectl -n tiny-oomall wait --for=condition=ready pod -l app=mysql --timeout=180s
 ```
 
-当前 `customer` 服务在宿主机启动时，另开两个终端转发 MySQL 和 Redis。这里使用 `13306`、`16379`，避免与本机已有的 MySQL、Redis 占用默认端口：
+在宿主机启动 `customer` 时，先把 MySQL 转发到本地端口 `13306`。
 
 ```bash
 kubectl -n tiny-oomall port-forward service/mysql 13306:3306
 ```
 
-```bash
-kubectl -n tiny-oomall port-forward service/redis 16379:6379
-```
-
-在第三个终端构建并启动 `customer`：
+在另一个终端构建并启动 `customer`：
 
 ```bash
 mvn -pl core,customer -am package -DskipTests
-env SPRING_DATASOURCE_URL='jdbc:mysql://localhost:13306/customer?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC' REDIS_PORT=16379 \
+env SPRING_DATASOURCE_URL='jdbc:mysql://localhost:13306/customer?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC' \
   java -jar customer/target/customer-0.1.0-SNAPSHOT.jar
 ```
 
@@ -36,7 +32,7 @@ curl http://127.0.0.1:8081/actuator/health
 
 ## 终止本次运行
 
-`customer` 和两个 `kubectl port-forward` 都在前台运行。在各自的终端按 `Ctrl-C` 即可停止；不会删除 Kubernetes 中的 MySQL、Redis 数据卷。
+`customer` 和 MySQL 端口转发 都在前台运行。在各自的终端按 `Ctrl-C` 即可停止；不会删除 Kubernetes 中的 MySQL、Redis 数据卷。
 
 如需清理本地基础设施资源：
 

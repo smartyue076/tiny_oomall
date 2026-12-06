@@ -6,6 +6,8 @@ tiny-oomall 是一个覆盖需求、设计、实现、测试和部署的 Spring 
 
 ## 快速启动
 
+Windows 开发环境的安装检查、PowerShell 启动命令和测试步骤见 [Windows 本地开发](docs/windows-development.md)。
+
 `tiny-oomall` 根工程是 Maven 聚合工程，不是 Spring Boot 应用，不能在根目录执行 `mvn spring-boot:run`。当前可独立运行的业务模块是 `customer` 和 `shop`。
 
 先部署基础设施：
@@ -23,7 +25,7 @@ kubectl -n tiny-oomall port-forward service/mysql 3307:3306
 kubectl -n tiny-oomall port-forward service/redis 6380:6379
 ```
 
-两个端口转发都要保持运行。随后可按需要启动一个业务服务。
+单独启动 `customer` 只需保持 MySQL 端口转发；启动 `shop` 时也需要 Redis。
 
 启动 `shop`：
 
@@ -38,11 +40,11 @@ java -jar shop/target/shop-0.1.0-SNAPSHOT.jar
 curl http://127.0.0.1:8082/actuator/health
 ```
 
-启动 `customer` 时需要覆盖默认连接端口：
+启动 `customer` 时覆盖默认数据库连接端口。
 
 ```bash
 mvn -pl core,customer -am package -DskipTests
-env SPRING_DATASOURCE_URL='jdbc:mysql://localhost:3307/customer?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC' REDIS_PORT=6380 \
+env SPRING_DATASOURCE_URL='jdbc:mysql://localhost:3307/customer?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC' \
   java -jar customer/target/customer-0.1.0-SNAPSHOT.jar
 ```
 
@@ -52,7 +54,7 @@ env SPRING_DATASOURCE_URL='jdbc:mysql://localhost:3307/customer?useUnicode=true&
 curl http://127.0.0.1:8081/actuator/health
 ```
 
-`customer` 默认监听 `8081`，`shop` 默认监听 `8082`；健康检查均为 `GET /actuator/health`。业务接口统一前缀为 `/api`，会话通过 `X-Session-Id` 请求头传递。接口调用示例见 [examples/customer-api-curl.sh](examples/customer-api-curl.sh) 与 [examples/shop-api-curl.sh](examples/shop-api-curl.sh)。基础设施由 [k8s/infrastructure.yaml](k8s/infrastructure.yaml) 部署到 `tiny-oomall` 命名空间。
+`customer` 默认监听 `8081`，`shop` 默认监听 `8082`；健康检查均为 `GET /actuator/health`。业务接口统一前缀为 `/api`，顾客登录后使用 `JSESSIONID` Cookie，商家会话通过 `X-Session-Id` 传递。接口调用示例见 [examples/customer-api-curl.sh](examples/customer-api-curl.sh) 与 [examples/shop-api-curl.sh](examples/shop-api-curl.sh)。基础设施由 [k8s/infrastructure.yaml](k8s/infrastructure.yaml) 部署到 `tiny-oomall` 命名空间。
 
 ## 终止服务
 
@@ -60,13 +62,13 @@ curl http://127.0.0.1:8081/actuator/health
 
 ## 断点调试
 
-先保持 MySQL、Redis 的端口转发运行，再执行：
+先保持 MySQL 的端口转发运行，再执行：
 
-```bash
-./scripts/debug-customer.sh
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\run-local.ps1 -Module customer -DebugJvm
 ```
 
-脚本会构建并启动 `customer`，同时在 `127.0.0.1:5005` 开放 JDWP 调试端口。IntelliJ IDEA 新建 `Remote JVM Debug`，Host 填 `localhost`、Port 填 `5005`；VS Code 可直接使用本地 `.vscode/launch.json` 中的调试配置。连接后可在 `CustomerController`、`CustomerService` 或 `SessionFilter` 设置断点。
+脚本会构建并启动 `customer`，同时在 `127.0.0.1:5005` 开放 JDWP 调试端口。IntelliJ IDEA 新建 `Remote JVM Debug`，Host 填 `localhost`、Port 填 `5005`；VS Code 可直接使用本地 `.vscode/launch.json` 中的调试配置。连接后可在 `CustomerController`、`CustomerService.login` 设置断点。
 
 ## 阅读入口
 

@@ -52,8 +52,7 @@ spec:
       containers:
         - name: mysql
           image: docker.io/library/mysql:8.4
-          # kind 本地开发环境预加载镜像，避免 kubelet 再次访问外部 Registry。
-          imagePullPolicy: Never
+          imagePullPolicy: IfNotPresent
           ports: [{ name: mysql, containerPort: 3306 }]
           env:
             - name: MYSQL_ROOT_PASSWORD

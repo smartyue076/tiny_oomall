@@ -1,12 +1,18 @@
 package cn.edu.ecnu.oomall.product.service;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
@@ -43,20 +49,35 @@ import feign.FeignException;
 /** 商品创建、审核、查询和上下线用例。 */
 @Service
 public class ProductService {
+    private static final Logger log = LoggerFactory.getLogger(ProductService.class);
     private final ProductRepository products;
     private final StockOperationRepository stocks;
     private final StringRedisTemplate redis;
     private final ShopClient shopClient;
     private final ObjectMapper objectMapper;
+    private final Duration detailTtl;
+    private final int detailTtlJitterSeconds;
 
     @Autowired
     public ProductService(ProductRepository products, StockOperationRepository stocks,
-                          StringRedisTemplate redis, ShopClient shopClient, ObjectMapper objectMapper) {
+                          StringRedisTemplate redis, ShopClient shopClient, ObjectMapper objectMapper,
+                          @Value("${product.cache.detail-ttl}") Duration detailTtl,
+                          @Value("${product.cache.detail-ttl-jitter-seconds}") int detailTtlJitterSeconds) {
+        if (detailTtl.isNegative() || detailTtl.isZero() || detailTtlJitterSeconds < 0) {
+            throw new IllegalArgumentException("detail TTL must be positive and jitter must be nonnegative");
+        }
         this.products = products;
         this.stocks = stocks;
         this.redis = redis;
         this.shopClient = shopClient;
         this.objectMapper = objectMapper;
+        this.detailTtl = detailTtl;
+        this.detailTtlJitterSeconds = detailTtlJitterSeconds;
+    }
+
+    public ProductService(ProductRepository products, StockOperationRepository stocks,
+                          StringRedisTemplate redis, ShopClient shopClient, ObjectMapper objectMapper) {
+        this(products, stocks, redis, shopClient, objectMapper, Duration.ofMinutes(10), 60);
     }
 
     public ProductService(ProductRepository products, StringRedisTemplate redis, ShopClient shopClient) {
@@ -79,11 +100,27 @@ public class ProductService {
     }
 
     public Product getOnlineProduct(Long productId) {
-        Optional<Product> optionalProduct = products.findOnlineById(productId);
-        if (optionalProduct.isEmpty()) {
-            throw productNotFound();
+        String key = detailCacheKey(productId);
+        try {
+            String json = redis.opsForValue().get(key);
+            if (json != null) {
+                Product cached = objectMapper.readValue(json, Product.class);
+                if (cached != null && productId.equals(cached.getId()) && cached.getStatus() == ProductStatus.ONLINE) {
+                    return cached;
+                }
+            }
+        } catch (DataAccessException | JsonProcessingException exception) {
+            log.warn("Cannot read product detail cache for {}", productId, exception);
         }
-        return optionalProduct.get();
+
+        Product product = products.findOnlineById(productId).orElseThrow(this::productNotFound);
+        try {
+            long jitterSeconds = ThreadLocalRandom.current().nextLong(detailTtlJitterSeconds + 1L);
+            redis.opsForValue().set(key, objectMapper.writeValueAsString(product), detailTtl.plusSeconds(jitterSeconds));
+        } catch (DataAccessException | JsonProcessingException exception) {
+            log.warn("Cannot write product detail cache for {}", productId, exception);
+        }
+        return product;
     }
 
     public Page<Product> getMerchantProducts(Long merchantId, int page, int pageSize) {
@@ -111,6 +148,7 @@ public class ProductService {
         if (products.updateDetail(product) == 0) {
             throw invalidStatus();
         }
+        deleteProductDetailCache(productId);
         return product;
     }
 
@@ -140,6 +178,7 @@ public class ProductService {
         if (products.updateReview(product) == 0) {
             throw invalidStatus();
         }
+        deleteProductDetailCache(productId);
         return product;
     }
 
@@ -237,21 +276,24 @@ public class ProductService {
         if (products.updateStatus(product.getId(), expected, target, product.getUpdatedAt()) == 0) {
             throw invalidStatus();
         }
+        deleteProductDetailCache(product.getId());
     }
 
     @Transactional
     public DeductProductsResponse deductProducts(DeductProductsRequest request) {
-        if (stocks.existsByOperationId(request.operationId())) {
-            throw new BusinessException(
-                    "STOCK_OPERATION_CONFLICT", HttpStatus.CONFLICT, "operation id already exists");
-        }
-
         validateDistinctProducts(request.items());
+        Optional<StockOperation> existing = stocks.findByOperationId(request.operationId());
+        if (existing.isPresent()) {
+            return replayDeduction(request, existing.get());
+        }
 
         String itemsJson = toItemsJson(request.items());
         StockOperation operation = new StockOperation(
                 request.operationId(), request.orderSn(), StockOperationType.DEDUCT, null, itemsJson);
-        insertStockOperation(operation);
+        Optional<StockOperation> concurrent = insertStockOperation(operation);
+        if (concurrent.isPresent()) {
+            return replayDeduction(request, concurrent.get());
+        }
 
         Instant updatedAt = Instant.now();
         for (DeductItemRequest item : request.items()) {
@@ -267,15 +309,16 @@ public class ProductService {
             }
         }
 
+        request.items().forEach(item -> deleteProductDetailCache(item.productId()));
         return new DeductProductsResponse(request.operationId(), request.orderSn(), false);
     }
 
 
     @Transactional
     public RestoreProductsResponse restoreProducts(RestoreProductsRequest request) {
-        if (stocks.existsByOperationId(request.operationId())) {
-            throw new BusinessException(
-                    "STOCK_OPERATION_CONFLICT", HttpStatus.CONFLICT, "operation id already exists");
+        Optional<StockOperation> existing = stocks.findByOperationId(request.operationId());
+        if (existing.isPresent()) {
+            return replayRestore(request, existing.get());
         }
 
         Optional<StockOperation> optionalSourceOperation = stocks.findByOperationId(request.sourceOperationId());
@@ -290,16 +333,14 @@ public class ProductService {
                     "STOCK_OPERATION_CONFLICT", HttpStatus.CONFLICT, "source operation is not a deduction");
         }
 
-        if (stocks.existsBySourceOperationId(request.sourceOperationId())) {
-            throw new BusinessException(
-                    "STOCK_OPERATION_CONFLICT", HttpStatus.CONFLICT, "source operation already restored");
-        }
-
         String itemsJson = sourceOperation.getItems();
         StockOperation operation = new StockOperation(
                 request.operationId(), sourceOperation.getOrderSn(), StockOperationType.RESTORE,
                 request.sourceOperationId(), itemsJson);
-        insertStockOperation(operation);
+        Optional<StockOperation> concurrent = insertStockOperation(operation);
+        if (concurrent.isPresent()) {
+            return replayRestore(request, concurrent.get());
+        }
 
         Instant updatedAt = Instant.now();
         List<DeductItemRequest> items = parseItemsJson(itemsJson);
@@ -311,16 +352,54 @@ public class ProductService {
             }
         }
 
+        items.forEach(item -> deleteProductDetailCache(item.productId()));
         return new RestoreProductsResponse(request.operationId(), sourceOperation.getOrderSn(), false);
     }
 
-    private void insertStockOperation(StockOperation operation) {
+    private static String detailCacheKey(Long productId) {
+        return "product:detail:" + productId;
+    }
+
+    private void deleteProductDetailCache(Long productId) {
+        try {
+            redis.delete(detailCacheKey(productId));
+        } catch (DataAccessException exception) {
+            log.warn("Cannot evict product detail cache for {}", productId, exception);
+        }
+    }
+
+    private DeductProductsResponse replayDeduction(DeductProductsRequest request, StockOperation saved) {
+        if (saved.getOperationType() != StockOperationType.DEDUCT
+                || !request.orderSn().equals(saved.getOrderSn())
+                || !request.items().equals(parseItemsJson(saved.getItems()))) {
+            throw stockOperationConflict();
+        }
+        return new DeductProductsResponse(saved.getOperationId(), saved.getOrderSn(), true);
+    }
+
+    private RestoreProductsResponse replayRestore(RestoreProductsRequest request, StockOperation saved) {
+        if (saved.getOperationType() != StockOperationType.RESTORE
+                || !request.sourceOperationId().equals(saved.getSourceOperationId())) {
+            throw stockOperationConflict();
+        }
+        return new RestoreProductsResponse(saved.getOperationId(), saved.getOrderSn(), true);
+    }
+
+    private Optional<StockOperation> insertStockOperation(StockOperation operation) {
         try {
             stocks.insert(operation);
+            return Optional.empty();
         } catch (DuplicateKeyException exception) {
-            throw new BusinessException(
-                    "STOCK_OPERATION_CONFLICT", HttpStatus.CONFLICT, "stock operation already exists");
+            Optional<StockOperation> existing = stocks.findByOperationIdForShare(operation.getOperationId());
+            if (existing.isEmpty()) {
+                throw stockOperationConflict();
+            }
+            return existing;
         }
+    }
+
+    private BusinessException stockOperationConflict() {
+        return new BusinessException("STOCK_OPERATION_CONFLICT", HttpStatus.CONFLICT, "conflicting stock operation");
     }
 
     private void validateDistinctProducts(List<DeductItemRequest> items) {
