@@ -76,7 +76,7 @@ public class CustomerController {
     ApiResponse<Void> login(@Valid @RequestBody LoginRequest credentials, HttpServletRequest request,
                             HttpServletResponse response) {
         Long customerId = service.login(credentials.mobile(), credentials.password());
-        // 多次登陆时作废旧会话
+        // 多次登录时作废旧会话
         var previous = request.getSession(false);
         if (previous != null) {
             previous.invalidate();
@@ -88,6 +88,11 @@ public class CustomerController {
         SecurityContextHolder.setContext(context);
         contexts.saveContext(context, request, response);
         return ApiResponse.ok(null);
+    }
+
+    @GetMapping("/auth/sessions/current")
+    ApiResponse<Long> current(@AuthenticationPrincipal Long customerId) {
+        return ApiResponse.ok(customerId);
     }
 
     @DeleteMapping("/auth/sessions/current")

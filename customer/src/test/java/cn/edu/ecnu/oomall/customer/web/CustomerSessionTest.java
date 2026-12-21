@@ -11,6 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import cn.edu.ecnu.oomall.customer.config.SecurityConfig;
 import cn.edu.ecnu.oomall.customer.domain.Customer;
 import cn.edu.ecnu.oomall.customer.repository.AddressRepository;
+import cn.edu.ecnu.oomall.customer.repository.CartRepository;
 import cn.edu.ecnu.oomall.customer.repository.CustomerRepository;
 import cn.edu.ecnu.oomall.customer.service.CustomerService;
 import org.junit.jupiter.api.Test;
@@ -32,6 +33,7 @@ class CustomerSessionTest {
     @Autowired PasswordEncoder passwords;
     @MockBean CustomerRepository customers;
     @MockBean AddressRepository addresses;
+    @MockBean CartRepository carts;
 
     @Test
     void loginReplacesAnonymousSessionAndLogoutInvalidatesIt() throws Exception {
@@ -46,6 +48,7 @@ class CustomerSessionTest {
         var session = (MockHttpSession) result.getRequest().getSession(false);
         assertThat(anonymous.isInvalid()).isTrue();
         assertThat(session.getId()).isNotEqualTo(anonymous.getId());
+        mvc.perform(get("/api/auth/sessions/current").session(session)).andExpect(jsonPath("$.data").value(17));
         mvc.perform(get("/api/addresses").session(session)).andExpect(status().isOk());
         verify(addresses).countAllByCustomerId(17L);
         mvc.perform(delete("/api/addresses/99").session(session))

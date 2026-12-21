@@ -1,6 +1,13 @@
 spring:
   application:
     name: customer
+  cloud:
+    openfeign:
+      client:
+        config:
+          product-service:
+            connectTimeout: 2000
+            readTimeout: 3000
   datasource:
     # JDBC URL 中含有 ? 和 &，必须作为 YAML 字符串引用。
     url: "jdbc:mysql://localhost:3306/customer?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC"
@@ -29,3 +36,9 @@ management:
     web:
       exposure:
         include: health,info
+
+product-service:
+  base-url: ${PRODUCT_SERVICE_BASE_URL:http://127.0.0.1:8083}
+
+internal:
+  service-token: ${INTERNAL_SERVICE_TOKEN:tiny-oomall-internal}

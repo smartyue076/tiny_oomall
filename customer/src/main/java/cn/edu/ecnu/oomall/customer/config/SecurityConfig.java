@@ -34,11 +34,13 @@ public class SecurityConfig {
                 .logout(AbstractHttpConfigurer::disable)
                 .exceptionHandling(errors -> errors.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(HttpMethod.POST, "/api/customers", "/api/auth/sessions").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/customers", "/api/auth/sessions",
+                                "/api/internal/cart/selections").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/internal/customers/*/addresses/*",
                                 "/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
-                        .requestMatchers("/api/addresses", "/api/addresses/**", "/api/auth/sessions/current")
+                        .requestMatchers("/api/addresses", "/api/addresses/**", "/api/auth/sessions/current",
+                                "/api/cart/items", "/api/cart/items/*")
                                 .hasRole("CUSTOMER")
                         .anyRequest().denyAll())
                 .build();
