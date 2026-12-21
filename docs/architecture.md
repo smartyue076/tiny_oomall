@@ -1,6 +1,7 @@
 # 架构约束
 
-- 业务边界以 `requirements-and-uml.md` 为准，只实现顾客、商户、平台管理员和支付平台参与的最小交易闭环。
+- 业务边界以 `requirements-and-uml.md` 为准，只实现顾客、商户和平台管理员参与的最小交易闭环。
+- 顾客确认订单即视为已支付，由 `prodorder` 直接更新订单状态。
 - 收货地址由 `customer` 保存为普通文本，订单创建时复制快照；商户发货和顾客确认收货只改变订单状态。
 - 每个业务服务拥有自己的数据，禁止跨库查询。
 - Controller/Adapter 只处理协议；Application Service 编排用例；Domain 保存规则；Infrastructure 实现 Port。

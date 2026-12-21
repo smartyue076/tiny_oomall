@@ -1,6 +1,6 @@
 # tiny-oomall 精简商城系统设计与实现指导书
 
-> 业务范围：顾客购买商品，商户经营店铺并履行订单，平台管理员审核店铺与商品，支付平台完成付款。
+> 业务范围：顾客购买商品，商户经营店铺并履行订单，平台管理员审核店铺与商品。
 > 工程形态：Spring Boot 微服务、独立数据所有权、同步 Contract 与领域事件协作。
 > API 的 Method、Path、处理逻辑、错误分支与逐接口验收以[开发实验手册](development-manual.md)为实现契约；本文中的 API 表用于说明模块能力。
 
@@ -16,12 +16,12 @@ flowchart LR
     D --> E[商户上架销售]
     E --> F[顾客浏览并加入购物车]
     F --> G[顾客创建订单]
-    G --> H[顾客支付]
+    G --> H[顾客确认订单（即已支付）]
     H --> I[商户标记发货]
     I --> J[顾客确认收货]
 ~~~
 
-流程说明：店铺和商品通过审核后才能销售；创建订单时重新确认价格并扣减库存；支付成功后商户才能发货；顾客确认收货后订单完成。
+流程说明：店铺和商品通过审核后才能销售；创建订单时重新确认价格并扣减库存；顾客确认订单后商户才能发货；顾客确认收货后订单完成。
 
 ### 1.1 功能范围
 
@@ -33,7 +33,7 @@ flowchart LR
 | 商品查询 | 在售列表、详情、关键词搜索 |
 | 购物车 | 加入、修改数量、删除、查询 |
 | 订单 | 创建、查询、取消待付款订单 |
-| 支付 | FakePay 交易、回调、主动查询、重复通知处理 |
+| 支付 | 顾客确认订单即视为已支付 |
 | 履约 | 商户查询本店订单并标记发货，顾客确认收货 |
 
 不实现优惠、售后、退款、分账、发票、仓储、运费、配送渠道、运单和轨迹。收货地址只保存收件人、手机号和文本地址。
@@ -51,7 +51,6 @@ flowchart LR
 | **shop** | 店铺申请、审核和经营状态 | shop_shop | Spring Boot、MySQL |
 | **product** | 店铺商品、价格、库存、商品事实查询 | goods_product | Spring Boot、MySQL、Redis、RocketMQ |
 | **prodorder** | 订单、订单项、快照、取消、付款、发货、收货状态 | order_order、order_item | Spring Boot、MySQL、RocketMQ |
-| **payment** | 支付单、FakePay、回调幂等和状态查询 | payment_pay_trans | Spring Boot、MySQL、Redis、RocketMQ |
 | **elasticsearch** | 商品搜索投影与关键词检索 | product 索引 | Spring Boot、Elasticsearch、RocketMQ |
 | **gateway** | 统一入口、路由、认证信息、CORS、Request ID | 无业务库 | Spring Cloud Gateway、Nacos |
 
@@ -63,7 +62,7 @@ flowchart LR
 | --- | --- |
 | MySQL 8 | 业务事实、唯一约束、事务和库存条件更新 |
 | Redis | 登录 Session、商品缓存、短期幂等过滤 |
-| RocketMQ | 支付成功、订单取消、商品变化事件 |
+| RocketMQ | 订单取消、商品变化事件 |
 | Elasticsearch | 商品名称与简介的关键词检索 |
 | Nacos | 服务注册发现和非敏感配置 |
 | Gateway | 对外统一 API 入口 |
@@ -82,19 +81,14 @@ flowchart LR
     Gateway --> Shop
     Gateway --> Product
     Gateway --> Order[prodorder]
-    Gateway --> Payment
     Gateway --> Search[elasticsearch]
 
     Customer --> Product
     Product --> Shop
     Order --> Customer
     Order --> Product
-    Payment --> Order
-    Payment --> FakePay
 
-    Payment -.PaymentSucceededV1.-> MQ[RocketMQ]
-    MQ --> Order
-    Order -.OrderCanceledV1.-> MQ
+    Order -.OrderCanceledV1.-> MQ[RocketMQ]
     MQ --> Product
     Product -.ProductChangedV1.-> MQ
     MQ --> Search
@@ -105,7 +99,6 @@ flowchart LR
     Shop --> Nacos
     Product --> Nacos
     Order --> Nacos
-    Payment --> Nacos
     Search --> Nacos
 ~~~
 
@@ -168,7 +161,6 @@ public record CurrentUser(Long id, Role role, String tokenId) {
 | PRODUCT_NOT_PURCHASABLE | 409 | 商品不可购买 |
 | STOCK_NOT_ENOUGH | 409 | 库存不足 |
 | ORDER_STATE_INVALID | 409 | 订单状态不允许操作 |
-| PAYMENT_AMOUNT_MISMATCH | 409 | 支付金额不一致 |
 | DEPENDENCY_UNAVAILABLE | 503 | 依赖服务不可用 |
 
 ## 4. customer 模块
@@ -506,7 +498,7 @@ API：GET /api/search/products，POST /internal/search/products/rebuild。
 - 保存商品与地址快照；
 - requestId 幂等；
 - 取消待付款订单并发布 OrderCanceledV1；
-- 消费 PaymentSucceededV1；
+- 顾客确认订单后直接标记为已支付；
 - 商户标记发货；
 - 顾客确认收货。
 
@@ -549,7 +541,7 @@ classDiagram
 ~~~mermaid
 stateDiagram-v2
     [*] --> PENDING_PAYMENT: 创建并扣库存
-    PENDING_PAYMENT --> PAID: PaymentSucceededV1
+    PENDING_PAYMENT --> PAID: 顾客确认订单
     PENDING_PAYMENT --> CANCELED: 顾客取消/付款超时
     PAID --> SHIPPED: 所属商户发货
     SHIPPED --> COMPLETED: 所属顾客确认收货
@@ -606,103 +598,15 @@ event_id, event_type, aggregate_id, consume_time
 | PUT | /api/orders/{id}/confirm | 确认收货 |
 | GET | /api/merchant/orders | 商户查询本店订单 |
 | PUT | /api/merchant/orders/{id}/ship | 标记发货 |
-| GET | /internal/orders/{id}/payable | 可支付订单快照 |
+| PUT | /api/orders/{id}/confirm-payment | 确认订单，直接标记为已支付 |
 
-验收覆盖资源归属、单商户、价格变化、库存不足、并发、requestId、保存失败补偿、重复取消、支付事件乱序、跨店铺发货和错误状态迁移。
+验收覆盖资源归属、单商户、价格变化、库存不足、并发、requestId、保存失败补偿、重复取消、确认与取消并发、跨店铺发货和错误状态迁移。
 
-## 9. payment 模块
+## 9. 确认订单
 
-### 9.1 功能和规则
+顾客核对订单后发送 `PUT /api/orders/{id}/confirm-payment`。订单服务校验订单属于当前顾客且未过期，将待付款订单直接更新为 `PAID`。金额沿用订单快照，无需实际扣款。
 
-- 从 prodorder 获取应付金额；
-- 创建本地支付单；
-- PayAdaptor 调用 FakePay；
-- 验证回调来源和金额；
-- 处理重复回调；
-- UNKNOWN 状态主动查询；
-- 发布 PaymentSucceededV1。
-
-金额只来自 OrderPayable。只有支付平台权威通知或查询结果能够确认 SUCCESS。
-
-### 9.2 模型和状态
-
-~~~mermaid
-classDiagram
-    class PayTrans {
-        +Long id
-        +String outNo
-        +String orderSn
-        +Long customerId
-        +long amount
-        +String channelTransNo
-        +PayStatus status
-        +succeed(channelNo, amount)
-        +fail(reason)
-        +markUnknown()
-    }
-    class PayAdaptor {
-        <<interface>>
-        +create(request) result
-        +query(channelTransNo) status
-    }
-    PayTrans --> PayAdaptor
-~~~
-
-~~~mermaid
-stateDiagram-v2
-    [*] --> PENDING: 创建支付单
-    PENDING --> SUCCESS: 权威成功且金额一致
-    PENDING --> FAILED: 权威失败
-    PENDING --> UNKNOWN: 调用结果不确定
-    UNKNOWN --> SUCCESS: 主动查询成功
-    UNKNOWN --> FAILED: 主动查询失败
-~~~
-
-### 9.3 支付流程
-
-~~~mermaid
-sequenceDiagram
-    actor C as 顾客
-    participant Pay as payment
-    participant O as prodorder
-    participant Fake as FakePay
-    participant MQ as RocketMQ
-
-    C->>Pay: 支付 orderId
-    Pay->>O: 查询 OrderPayable
-    O-->>Pay: orderSn、customerId、amount、deadline
-    Pay->>Pay: 保存 PENDING PayTrans
-    Pay->>Fake: create(outNo, amount)
-    Fake-->>Pay: transNo、payUrl
-    Pay-->>C: 支付凭据
-    Fake-->>Pay: callback(outNo, transNo, amount, status)
-    Pay->>Pay: 验证并幂等确认
-    Pay->>MQ: PaymentSucceededV1
-    MQ-->>O: 投递
-    O->>O: 幂等标记 PAID
-~~~
-
-### 9.4 数据、API 与验收
-
-~~~text
-payment_pay_trans:
-id, out_no, order_sn, customer_id, amount,
-channel_trans_no, status, fail_reason, deadline,
-success_time, version, audit fields
-
-event_publish_record:
-event_id, event_type, aggregate_id, payload,
-status, retry_count, next_retry_time, gmt_create
-~~~
-
-| Method | Path | 功能 |
-| --- | --- | --- |
-| POST | /api/payments | 创建支付 |
-| GET | /api/payments/{outNo} | 查询结果 |
-| POST | /internal/fake-pay/callbacks | FakePay 回调 |
-| POST | /internal/payments/{outNo}/query | 主动查询 |
-
-验收覆盖金额篡改、订单所有者、状态与期限、金额不符、重复通知、唯一渠道号、UNKNOWN 恢复、可靠事件发布和 MQ 故障恢复。
+重复确认已支付订单时返回原结果，不重复扣库存。确认与取消只能有一个成功。发货后，顾客再通过 `PUT /api/orders/{id}/confirm` 确认收货。
 
 ## 10. 消息契约
 
@@ -710,7 +614,6 @@ status, retry_count, next_retry_time, gmt_create
 
 | Topic | Producer | Consumer | 作用 |
 | --- | --- | --- | --- |
-| payment-succeeded-v1 | payment | prodorder | 确认订单付款 |
 | order-canceled-v1 | prodorder | product | 归还库存 |
 | product-changed-v1 | product | elasticsearch | 更新搜索投影 |
 
@@ -726,7 +629,6 @@ status, retry_count, next_retry_time, gmt_create
 | /api/shops/**、/api/admin/shops/** | shop |
 | /api/products/**、/api/merchant/products/**、/api/admin/products/** | product |
 | /api/orders/**、/api/merchant/orders/** | prodorder |
-| /api/payments/** | payment |
 | /api/search/** | elasticsearch |
 
 Gateway 不暴露 /internal/**。它处理路由、CORS、Request ID、基础认证转发、请求大小和限流；业务服务仍负责角色和资源归属。
@@ -739,9 +641,8 @@ Gateway 不暴露 /internal/**。它处理路由、CORS、Request ID、基础认
 | ProductBrief | product | customer | productId、name、currentPrice、purchasable |
 | ProductSnapshot | product | prodorder | productId、shopId、name、price、stock、purchasable |
 | AddressSnapshot | customer | prodorder | consignee、mobile、address |
-| OrderPayable | prodorder | payment | orderSn、customerId、amount、status、deadline |
 
-Nacos 服务名、Path、Method、字段和错误码由 Contract Test 固定。写操作不能盲目重试，必须使用 requestId、orderSn、outNo 或 eventId。
+Nacos 服务名、Path、Method、字段和错误码由 Contract Test 固定。写操作不能盲目重试，必须使用 requestId、orderSn 或 eventId。
 
 ## 12. 数据所有权
 
@@ -750,11 +651,10 @@ customer: customer_customer、customer_address、customer_cart
 shop: shop_shop
 product: goods_product、stock_operation_record
 prodorder: order_order、order_item、event_consume_record
-payment: payment_pay_trans、event_publish_record
 elasticsearch: product index
 ~~~
 
-禁止 prodorder Join customer/product 表、payment 修改 order_order、customer 把购物车价格作为成交价、搜索结果作为价格库存事实，以及只在 Redis 保存不可恢复的业务数据。
+禁止 prodorder Join customer/product 表、customer 把购物车价格作为成交价、搜索结果作为价格库存事实，以及只在 Redis 保存不可恢复的业务数据。
 
 ## 13. 完整业务流程
 
@@ -769,11 +669,7 @@ flowchart TD
     G --> H[创建订单并扣库存]
     H --> Q{顾客决定}
     Q -->|取消| X[取消并发布库存归还事件]
-    Q -->|支付| P[FakePay]
-    P --> R{权威支付结果}
-    R -->|未知/失败| H
-    R -->|成功| S[支付成功事件]
-    S --> T[(订单 PAID)]
+    Q -->|确认订单| T[(订单 PAID)]
     T --> U[商户标记发货]
     U --> V[(订单 SHIPPED)]
     V --> W[顾客确认收货]
@@ -794,7 +690,7 @@ flowchart TD
 | Search Integration Test | Mapping、查询、重建 | Elasticsearch Container |
 | End-to-End Test | 完整交易闭环 | 全环境 |
 
-端到端成功场景必须从店铺申请执行到订单 COMPLETED。失败场景至少覆盖未审核、暂停店铺、商品下架、价格变化、并发库存、重复订单、支付金额不符、重复回调、MQ 暂停、跨顾客访问和跨商户发货。
+端到端成功场景必须从店铺申请执行到订单 COMPLETED。失败场景至少覆盖未审核、暂停店铺、商品下架、价格变化、并发库存、重复订单、越权确认、重复确认、MQ 暂停、跨顾客访问和跨商户发货。
 
 ## 15. CI、部署与观测
 
@@ -819,9 +715,9 @@ Kubernetes 包含 MySQL、Redis、RocketMQ NameServer/Broker、Nacos、Elasticse
 ### 15.3 观测
 
 - Liveness 和 Readiness；
-- service、requestId、orderSn、outNo、eventId 和 errorCode 结构化日志；
-- 请求延迟、错误率、数据库连接、Redis 命中率、库存冲突、MQ 积压、重复消费和支付冲突指标；
-- 订单号与支付单号的完整链路查询。
+- service、requestId、orderSn、eventId 和 errorCode 结构化日志；
+- 请求延迟、错误率、数据库连接、Redis 命中率、库存冲突、MQ 积压、重复消费和订单状态冲突指标；
+- 按订单号查询完整交易链路。
 
 ### 15.4 故障演练
 
@@ -841,8 +737,8 @@ Kubernetes 包含 MySQL、Redis、RocketMQ NameServer/Broker、Nacos、Elasticse
 | 3 | product 审核、商品库存和缓存 | 可购买商品与并发库存 |
 | 4 | customer 购物车 | 合并、归属、变价 |
 | 5 | prodorder 创建、查询和取消 | 快照、幂等、补偿 |
-| 6 | payment、FakePay | 回调、查询、金额一致 |
-| 7 | RocketMQ 事件 | 支付确认和库存归还最终一致 |
+| 6 | prodorder 确认订单 | 确认即已支付、重复确认幂等 |
+| 7 | RocketMQ 事件 | 订单取消后库存最终归还 |
 | 8 | prodorder 发货和确认收货 | 完整订单状态机 |
 | 9 | elasticsearch 搜索 | 增量索引和重建 |
 | 10 | Nacos、Gateway | 服务发现和统一入口 |
@@ -856,7 +752,7 @@ Kubernetes 包含 MySQL、Redis、RocketMQ NameServer/Broker、Nacos、Elasticse
 - Domain 不依赖 Web、Redis 或 MQ SDK；
 - 跨服务只使用 Contract，不跨库；
 - 金额使用整数分，时间格式统一；
-- 库存、订单、支付和消息具有并发与幂等保护；
+- 库存、订单和消息具有并发与幂等保护；
 - MySQL、Redis、RocketMQ 和 Elasticsearch 具有真实集成测试；
 - 空环境可依据 README 部署；
 - 健康检查、日志、指标、故障恢复和回滚可执行。

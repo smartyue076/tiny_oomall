@@ -83,15 +83,15 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run-local.ps1 -Module custome
 5. [实现地图](docs/implementation-map.md)
    核对各模块的核心类、工程任务和测试产物。
 6. [消息契约](docs/message-contracts.md)
-   说明支付、订单、商品和搜索之间的 RocketMQ 事件。
+   说明订单、商品和搜索之间的 RocketMQ 事件。
 
 ## 业务范围
 
-系统只实现顾客、商户、平台管理员和支付平台参与的最小交易闭环：
+系统只实现顾客、商户和平台管理员参与的最小交易闭环：
 
 ```text
 商户申请店铺 → 平台审核 → 商户提交并上架商品
-→ 顾客加入购物车 → 创建订单 → 支付
+→ 顾客加入购物车 → 创建订单 → 确认订单（即已支付）
 → 商户标记发货 → 顾客确认收货
 ```
 

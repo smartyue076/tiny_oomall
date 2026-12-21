@@ -108,4 +108,4 @@ mvn -B verify '-Dapi.version=1.44'
 mvn -B test '-Dtest=*Test,!*IntegrationTest' '-Dsurefire.failIfNoSpecifiedTests=false'
 ```
 
-`run-local.ps1` 的构建使用 `-DskipTests`，不能代替完整测试验收。订单、支付、搜索和网关的完整业务能力仍需按开发手册继续实现。
+`run-local.ps1` 的构建使用 `-DskipTests`，不能代替完整测试验收。订单、搜索和网关的完整业务能力仍需按开发手册继续实现。

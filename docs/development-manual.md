@@ -7,11 +7,11 @@
 
 本手册按可运行、可测试、可评审的顺序安排开发工作。每个实验先给出业务结果，再说明实现内容、技术知识、测试方法和独立运行条件。完成一个实验的标准不是“代码写完”，而是：正常路径与失败路径都有自动化测试，接口契约可查，服务能独立启动，评审者能根据验收场景复现结果。
 
-系统只包含顾客、商户、平台管理员和支付平台参与的最小交易闭环：
+系统只包含顾客、商户和平台管理员参与的最小交易闭环：
 
 ```text
 商户申请店铺 → 平台审核 → 商户发布商品
-→ 顾客加入购物车 → 创建订单并扣库存 → 支付
+→ 顾客加入购物车 → 创建订单并扣库存 → 确认订单（即已支付）
 → 商户发货 → 顾客确认收货
 ```
 
@@ -35,7 +35,6 @@
 | `shop` | `shop-service` | 是 | 无 |
 | `product` | `product-service` | 是 | 假的 `ShopClient` |
 | `prodorder` | `prodorder-service` | 是 | 假的 `CustomerClient`、`ProductClient` |
-| `payment` | `payment-service` | 是 | FakePay、假的 `OrderClient` |
 | `elasticsearch` | `elasticsearch-service` | 是 | 测试事件生产者或固定索引数据 |
 | `gateway` | API Gateway | 可独立进程，不是业务服务 | WireMock 或已启动的上游服务 |
 
@@ -153,7 +152,7 @@ OOMALL 部分业务错误默认返回 HTTP 200，其测试也据此断言。tiny
 
 ### 2.2 API 测试的统一写法
 
-OOMALL 的 Shop、Product、Payment Controller Test 普遍采用：
+OOMALL 的 Shop、Product Controller Test 普遍采用：
 
 ```java
 @SpringBootTest(classes = ShopApplication.class)
@@ -168,11 +167,11 @@ class ShopControllerTest {
 
 1. 每个写 API 至少有成功、参数错误、未登录、角色错误、资源越权、状态错误六类用例；不适用的类别在测试清单说明原因。
 2. 成功和失败都要查询 Repository，证明数据确实提交或确实没有变化。只检查 `errNo` 不足以验收事务与幂等。
-3. Controller Test 可 Mock Redis、Feign Client 和支付渠道以聚焦 HTTP；另建 Testcontainer Integration Test 验证真实 MySQL/Redis/Elasticsearch 行为。
+3. Controller Test 可 Mock Redis 和 Feign Client以聚焦 HTTP；另建 Testcontainer Integration Test 验证真实 MySQL/Redis/Elasticsearch 行为。
 4. 测试自行准备并清理 Fixture，不依赖 OOMALL SQL 中的固定 id。通过事务回滚清理 MySQL 时，要注意 Redis、MQ 和 Elasticsearch 不会随数据库事务回滚。
 5. 并发、MQ 重试、缓存 TTL、唯一键等不能由 MockMvc 单独证明，必须使用真实基础设施和可重复的并发测试。
 
-参考入口：[`ShopControllerTest`](../../oomall/shop/src/test/java/cn/edu/xmu/oomall/shop/controller/ShopControllerTest.java)、[`ShopProductControllerTest`](../../oomall/product/src/test/java/cn/edu/xmu/oomall/product/controller/ShopProductControllerTest.java)、[`InternalControllerTest`](../../oomall/payment/src/test/java/cn/edu/xmu/oomall/payment/controller/InternalControllerTest.java)。
+参考入口：[`ShopControllerTest`](../../oomall/shop/src/test/java/cn/edu/xmu/oomall/shop/controller/ShopControllerTest.java)、[`ShopProductControllerTest`](../../oomall/product/src/test/java/cn/edu/xmu/oomall/product/controller/ShopProductControllerTest.java)。
 
 ### 2.3 实验总览
 
@@ -185,8 +184,8 @@ class ShopControllerTest {
 | 4 | `product` 库存与缓存 | 原子扣减/归还、商品缓存 | MySQL 条件更新、Redis、Cache Aside | 并发、Redis Integration、故障降级 |
 | 5 | `customer` 购物车 | 加购、改数量、删除、结算候选项 | MySQL、Feign、快照 | Unit、API、Contract |
 | 6 | `prodorder` 订单 | 创建、取消、超时、发货、收货 | 本地事务、状态机、Feign | Domain、Integration、API |
-| 7 | `payment` 支付 | 支付单、FakePay、回调幂等、查询 | Adapter、MySQL、Redis | Unit、API、幂等与安全测试 |
-| 8 | 跨服务一致性 | 支付确认、库存归还、搜索同步 | RocketMQ、Outbox、消费幂等 | MQ Integration、故障恢复 |
+| 7 | `prodorder` 确认订单 | 确认即已支付 | MySQL 条件更新 | 归属、幂等、并发取消 |
+| 8 | 跨服务一致性 | 库存归还、搜索同步 | RocketMQ、Outbox、消费幂等 | MQ Integration、故障恢复 |
 | 9 | `elasticsearch` 搜索 | 关键词搜索、索引更新与重建 | Elasticsearch、Spring Data ES | Mapping、Query、Rebuild |
 | 10 | `gateway` 与注册发现 | 统一入口、路由、Request ID | Nacos、Spring Cloud Gateway | Route、Auth、Contract |
 | 11 | 质量门禁与部署 | CI、镜像、整套环境、观测与演练 | JUnit、Testcontainers、Docker、Actuator | E2E、回归、故障演练 |
@@ -197,7 +196,7 @@ class ShopControllerTest {
 
 ### 3.1 要完成什么
 
-建立根 Maven 工程和 `customer`、`shop`、`product`、`prodorder`、`payment`、`elasticsearch`、`gateway` 模块。业务模块使用独立 Spring Boot 启动类。暂不建立包含大量预想类型的 `core`；实验 1 写出第一个业务接口、确认出现跨模块复用点后，再加入只打包为 Jar 的 `core`。先让每个服务暴露 `/actuator/health`，此时不要求存在业务接口。
+建立根 Maven 工程和 `customer`、`shop`、`product`、`prodorder`、`elasticsearch`、`gateway` 模块。业务模块使用独立 Spring Boot 启动类。暂不建立包含大量预想类型的 `core`；实验 1 写出第一个业务接口、确认出现跨模块复用点后，再加入只打包为 Jar 的 `core`。先让每个服务暴露 `/actuator/health`，此时不要求存在业务接口。
 
 建立本地基础设施编排：MySQL、Redis、RocketMQ NameServer/Broker、Elasticsearch、Nacos。业务服务暂时只连接 MySQL；其他组件到实际需要的实验再接入。这样可以先证明环境可用，又不会在不了解用途时堆配置。
 
@@ -208,7 +207,6 @@ customer → customer_customer, customer_address, customer_cart
 shop     → shop_shop
 product  → goods_product, stock_operation_record
 prodorder→ order_order, order_item, event_consume_record
-payment  → payment_pay_trans, event_publish_record
 ```
 
 表名沿用 OOMALL，字段在具体业务实验中逐步加入。每个服务用 Flyway 管理自己的迁移，不允许服务启动时依赖人工复制 SQL。
@@ -839,7 +837,7 @@ OOMALL 当前仓库没有 Customer Controller，因此购物车接口属于闭�
 | --- | --- | --- | --- | --- | --- |
 | GET | `/cart/items` | 查看当前顾客的购物车 | 返回当前顾客全部购物车项和最新展示信息 | 按 customerId 查询；批量调用 ProductBrief，更新返回中的价格/可售状态，不在查询中偷偷改成交事实 | 未登录、ProductClient 超时 |
 | POST | `/cart/items` | 将商品加入购物车或累加数量 | productId、quantity；201/200 返回合并后的项 | 查询商品可购买状态；相同 customerId+productId 已存在则原子累加 | 商品不存在/下架、数量非法 |
-| PUT | `/cart/items/{id}` | 修改购物车中一项的数量 | quantity；返回修改后项 | 以 id+当前 customerId 查询；quantity 必须大于 0；重新检查商品 | 越权、商品不可售、数量非法 |
+| PUT | `/cart/items/{productId}` | 修改购物车中一项的数量 | quantity；成功返回 204 | 按当前 customerId 和 productId 直接更新数量，quantity 必须大于 0，不调用 Product，保留价格快照 | 数量非法返回 400，当前顾客无此商品返回 404 |
 | DELETE | `/cart/items/{id}` | 移除购物车中的一项 | 204 | 只删除当前顾客的项；重复删除按幂等成功或统一 404，契约确定后不得混用 | 越权 |
 | POST | `/internal/cart/selections` | 向订单服务提供选中购物车项 | customerId、cartItemIds；返回 CartSelection | 校验所有项属于该顾客，返回 productId 与数量；不给订单可信价格 | 项不存在、客户不匹配 |
 
@@ -878,7 +876,7 @@ sequenceDiagram
 
 ### 9.1 业务结果
 
-顾客选择同一店铺的购物车项和地址创建订单。系统重新确认商品，在本地事务中写订单与订单项，并通过商品内部接口扣库存。若选择项来自多个店铺，本次请求直接拒绝，由客户端分组后分别下单。顾客可以在待支付状态主动取消；超时任务可取消逾期订单；商户发货；顾客确认收货。
+顾客选择同一店铺的购物车项和地址创建订单。系统重新确认商品，在本地事务中写订单与订单项，并通过商品内部接口扣库存。若选择项来自多个店铺，本次请求直接拒绝，由客户端分组后分别下单。顾客确认订单即视为已支付，也可以在确认前主动取消；超时任务可取消逾期订单；商户发货；顾客确认收货。
 
 ### 9.2 编码前确定 API
 
@@ -893,7 +891,7 @@ OOMALL [`CustomerController`](../../oomall/prodorder/src/main/java/cn/edu/xmu/oo
 | PUT | `/orders/{id}/confirm` | 顾客 | 确认已收货并完成订单 | 仅本人 `SHIPPED → COMPLETED`，记录 completedAt | 状态不允许、越权 | 闭环补充 |
 | GET | `/shops/{shopId}/orders` | 所属商户 | 分页查看本店订单 | 按 shopId、status、时间分页查本店订单 | Token 店铺与 Path 不一致 | OOMALL 资源风格适配 |
 | PUT | `/shops/{shopId}/orders/{id}/deliver` | 所属商户 | 将已付款的本店订单标记为发货 | 订单必须属于该店且为 PAID；改为 SHIPPED 并记录 shippedAt | 他店订单、状态不允许 | OOMALL 命名适配 |
-| GET | `/internal/orders/{id}/payable` | payment | 向支付服务提供订单应付信息 | 返回 orderSn、customerId、productAmount、status、deadline | 不存在、非内部调用 | 闭环补充 |
+| PUT | `/orders/{id}/confirm-payment` | 顾客 | 确认订单即视为已支付 | 仅本人未过期订单 `PENDING_PAYMENT → PAID` | 越权、已过期、状态不允许 | 闭环补充 |
 
 “发货”这里只表示商户改变订单状态，不创建包裹、运单或物流记录。
 
@@ -930,7 +928,7 @@ gmt_create
 ```mermaid
 stateDiagram-v2
     [*] --> PENDING_PAYMENT: 创建成功
-    PENDING_PAYMENT --> PAID: 支付成功
+    PENDING_PAYMENT --> PAID: 顾客确认订单
     PENDING_PAYMENT --> CANCELED: 顾客取消或超时
     PAID --> SHIPPED: 商户发货
     SHIPPED --> COMPLETED: 顾客确认收货
@@ -969,98 +967,28 @@ sequenceDiagram
 
 OOMALL 的 [`OrderService`](../../oomall/prodorder/src/main/java/cn/edu/xmu/oomall/order/service/OrderService.java) 与 [`OrderListener`](../../oomall/prodorder/src/main/java/cn/edu/xmu/oomall/order/service/OrderListener.java) 中有注释掉的保存调用和未实现的事务回查，不能作为完成实现照抄；它们只用于识别订单对象、消息监听器接口和服务边界。
 
-订单验收不能写成“参考 OOMALL 已有用例”，因为仓库中没有这些用例。必须建立如下 API 级测试：创建成功、跨店拒绝、价格变更后按最新价、最后库存竞争、重复 requestId、订单保存失败后归还、本人/他人查询、重复取消、已付款取消失败、他店发货、未付款发货、重复支付事件、支付事件先于订单可见时重试。每项都断言订单表、订单项、库存操作记录和事件消费记录，而不只看响应。
+订单验收不能写成“参考 OOMALL 已有用例”，因为仓库中没有这些用例。必须建立如下 API 级测试：创建成功、跨店拒绝、价格变更后按最新价、最后库存竞争、重复 requestId、订单保存失败后归还、本人/他人查询、重复取消、已付款取消失败、他店发货、未付款发货、重复确认订单、确认与取消并发。每项都断言订单表、订单项、库存操作记录和事件消费记录，而不只看响应。
 
 **独立微服务判断：**是。以 WireMock 替代 Customer/Product 后，可独立完成状态、持久化和 API 测试。
 
-## 10. 实验 7：`payment` 支付与 FakePay
+## 10. 实验 7：确认订单
 
-### 10.1 为什么使用 FakePay
+顾客核对订单后发送 `PUT /orders/{id}/confirm-payment`，无需提交金额。订单服务校验顾客身份，在本地事务中将本人未过期的待付款订单直接更新为 `PAID`，返回订单号和状态。无需创建支付单、调用外部渠道或等待消息。
 
-真实支付平台需要商户资质、证书、签名、异步通知和网络环境，会遮住支付领域最重要的状态、幂等和金额校验。先实现与真实渠道接口形状一致的 FakePay：创建支付会返回支付地址或 Token，测试接口可触发成功通知。将来更换渠道时，Application Service 不需要改变。
+重复确认已支付订单时返回原结果，不重复扣库存。确认和取消都以 `PENDING_PAYMENT` 为更新条件，并发时只有一方能成功。测试应覆盖越权、过期、重复确认和并发取消。
 
-### 10.2 编码前确定 API
-
-OOMALL 的创建支付接口是 [`POST /internal/accounts/{id}/payments`](../../oomall/payment/src/main/java/cn/edu/xmu/oomall/payment/adapter/controller/InternalController.java)，请求 DTO 包含 amount、outNo 和时间。tiny-oomall 不让客户端决定金额，也不实现多支付渠道账号管理，因此对外收敛为 `POST /payments`，服务内部仍按 OOMALL 的 `PayTransDto → PayTrans → PayAdaptor` 调用结构实现。
-
-| Method | 服务内 Path | 角色 | 功能描述 | 必须实现的逻辑 | 主要失败 | 来源 |
-| --- | --- | --- | --- | --- | --- | --- |
-| GET | `/payments/states` | 匿名 | 获取支付状态选项 | 返回支付状态 code/name | 无 | OOMALL 保留 |
-| POST | `/payments` | 顾客 | 为待支付订单创建支付单 | 请求只提交 orderId；从 OrderPayable 取得 orderSn、customerId、amount、deadline；检查本人和待支付；生成唯一 outNo；保存 PENDING；调用 FakePay | 他人订单、状态不可支付、已过期、重复支付、渠道不确定 | OOMALL 创建接口适配 |
-| GET | `/payments/{id}` | 支付所属顾客、所属商户或管理员 | 查看一笔支付单的当前状态 | 返回本地支付单；若为 UNKNOWN，可按策略触发后台查询但本次响应不伪造成功 | 不存在、越权 | OOMALL ShopController 适配 |
-| DELETE | `/internal/shops/{shopId}/payments/{id}` | prodorder/所属商户 | 关闭未支付的支付单 | 仅 PENDING 可关闭 FakePay 订单；不实现退款 | 非内部调用、他店、状态不允许 | OOMALL 保留 |
-| POST | `/notify/payments/fakepay` | FakePay | 接收 FakePay 的支付结果回调 | 验证签名；按 outNo 查询；核对 amount 和渠道号；条件更新；同事务写 Outbox | 签名错误、金额冲突、未知 outNo、状态冲突 | OOMALL notify 接口适配 |
-| POST | `/internal/payments/{outNo}/query` | 内部任务/管理员 | 向支付渠道查询不确定支付结果 | 调用 `PayAdapter.queryPayment`；只接受权威结果推进 UNKNOWN | 不存在、查询仍不确定 | 闭环补充 |
-
-OOMALL 的 `/notify/payments/alipay`、`/notify/payments/wepay` 只作为回调 DTO、状态映射和测试写法参考，不把两个真实渠道带入项目。退款、分账、Channel/Account 管理接口全部排除。
-
-### 10.3 业务规则与模型
-
-`payment_pay_trans` 使用 `id, out_no, order_sn, customer_id, amount, channel_trans_no, status, fail_reason, deadline, success_time, version` 与审计字段。`out_no` 全局唯一。命名以 tiny-oomall 主指导书为准，同时可对照 OOMALL 的 `trans_no`、`time_expire` 理解渠道交易号和截止时间。
-
-创建支付前，`OrderClient` 返回 `PayableOrderSnapshot(orderSn, customerId, amount, status, deadline)`。支付服务必须验证当前用户、订单待支付、金额和截止时间；客户端提交的金额不能成为支付依据。
-
-```mermaid
-stateDiagram-v2
-    [*] --> PENDING: 创建支付单
-    PENDING --> SUCCESS: 合法成功回调
-    PENDING --> FAILED: 权威失败
-    PENDING --> UNKNOWN: 调用结果不确定
-    UNKNOWN --> SUCCESS: 主动查询成功
-    UNKNOWN --> FAILED: 主动查询失败
-```
-
-OOMALL [`PayTrans`](../../oomall/payment/src/main/java/cn/edu/xmu/oomall/payment/domain/bo/PayTrans.java) 用允许迁移表保护状态，是很好的参考。支付渠道用 Adapter 隔离，OOMALL 接口如下：
-
-```java
-public interface PayAdaptor {
-    PostPayTransAdaptorVo createPayment(PayTrans payTrans);
-    PayTrans returnOrderByOutNo(Account account, String outNo);
-    void cancelOrder(PayTrans payTrans);
-}
-```
-
-tiny-oomall 的 `PayAdapter` 只保留 `createPayment`、`queryPayment` 和测试所需的通知能力，不实现退款、分账或真实支付宝/微信接入。可参考 [`PayAdaptorFactory`](../../oomall/payment/src/main/java/cn/edu/xmu/oomall/payment/domain/channel/PayAdaptorFactory.java) 的按渠道选择实现思路。
-
-### 10.4 回调幂等与安全
-
-回调处理顺序：验证签名/测试密钥 → 按 `out_no` 查询 → 比较金额和订单号 → 条件更新 `PENDING/UNKNOWN → SUCCESS` → 记录成功事实。同一成功回调重复到达返回成功，但不重复改变状态。若已经成功却收到不同金额或不同渠道交易号，记录冲突并拒绝覆盖。
-
-### 10.5 测试与验收
-
-- Unit：状态迁移、Adapter 选择、金额与订单归属校验；
-- MockMvc：创建支付、非法回调、成功回调、重复回调、冲突回调；
-- MySQL Integration：`out_no` 唯一，条件更新只成功一次；
-- Contract：OrderClient 返回不可支付订单、超时与金额；
-- 安全：错误签名不能更新支付单；日志不记录支付 Token 或完整敏感请求；
-- 并发：20 个相同成功回调最终只有一个状态更新事实。
-
-OOMALL [`CustomerControllerTest`](../../oomall/payment/src/test/java/cn/edu/xmu/oomall/payment/controller/CustomerControllerTest.java) 演示了使用 MockMvc 构造支付通知并断言参数错误。tiny-oomall 还必须断言数据库状态和重复通知结果。
-
-验收用例按 OOMALL 测试来源拆分：
-
-| API/能力 | OOMALL 参考用例 | tiny-oomall 验收变化 |
-| --- | --- | --- |
-| 创建支付 | [`InternalControllerTest`](../../oomall/payment/src/test/java/cn/edu/xmu/oomall/payment/controller/InternalControllerTest.java) 的 WePay、AliPay 成功和结束早于开始时间 | 使用 FakePay；增加订单本人、金额来自 OrderPayable、过期、重复创建 |
-| 支付通知 | `testAlipayNotifyGivenWrongArg`、TRADE_CLOSED、TRADE_SUCCESS、WePay 正确/错误参数 | 改为 FakePay 签名；增加相同通知 20 次、不同金额、不同 channelTransNo |
-| 状态列表 | `testGetPaymentState` | 状态必须与 tiny-oomall 状态机一致，含 UNKNOWN |
-| 取消支付 | OOMALL WePay/AliPay 正确状态和错误状态用例 | FakePay PENDING 可关闭；SUCCESS 不可取消；不进入退款 |
-
-OOMALL 回调测试主要断言响应。tiny-oomall 必须进一步查询 `payment_pay_trans` 和 `event_publish_record`，证明同一回调只产生一次成功事实和一条待发布事件。
-
-**独立微服务判断：**是。FakePay 是 `payment-service` 内的 Adapter；OrderClient 使用 Stub 后即可独立验收。
+`PUT /orders/{id}/confirm` 仍用于发货后的确认收货。
 
 ## 11. 实验 8：RocketMQ 与跨服务一致性
 
 ### 11.1 为什么此时引入消息队列
 
-支付成功后，若同步更新订单失败，支付事实已经不可撤销；订单取消后，若同步归还库存时进程崩溃，也会长期少库存。这些操作不要求毫秒级同时完成，但必须最终完成，适合使用 RocketMQ。MQ 不代替本地事务，也不能假设消息只投递一次。
+订单取消后，即使商品服务暂时不可用，库存也必须最终归还。通过 RocketMQ 发送取消事件，商品服务恢复后可继续处理。MQ 不代替本地事务，也不能假设消息只投递一次。
 
 需要三类事件：
 
 | Topic/Tag | 生产者 | 消费者 | 结果 |
 | --- | --- | --- | --- |
-| `payment-succeeded-v1 / PaymentSucceededV1` | payment | prodorder | 订单 `PENDING_PAYMENT → PAID` |
 | `order-canceled-v1 / OrderCanceledV1` | prodorder | product | 幂等归还库存 |
 | `product-changed-v1 / ProductChangedV1` | product | elasticsearch | 更新或删除搜索投影 |
 
@@ -1068,23 +996,19 @@ OOMALL 回调测试主要断言响应。tiny-oomall 必须进一步查询 `payme
 
 ### 11.2 Outbox 与幂等消费
 
-支付回调在同一个 MySQL 事务内更新 `payment_pay_trans` 并插入 `event_publish_record`。后台 Publisher 扫描未发布记录，发送成功后标记；失败则重试。消费者先以 `event_id + consumer_name` 插入 `event_consume_record`，唯一键冲突表示已经处理。
+订单服务在同一个 MySQL 事务内取消订单 并插入 `event_publish_record`。后台 Publisher 扫描未发布记录，发送成功后标记；失败则重试。消费者先以 `event_id + consumer_name` 插入 `event_consume_record`，唯一键冲突表示已经处理。
 
 ```mermaid
 sequenceDiagram
-    participant F as FakePay
-    participant P as payment-service
-    participant PDB as Payment MySQL
-    participant MQ as RocketMQ
     participant O as prodorder-service
-    participant ODB as Order MySQL
-    F->>P: 成功回调
-    P->>PDB: 同一事务：支付成功 + Outbox
-    P-->>F: 成功
-    P->>MQ: Publisher 重试发送
-    MQ-->>O: PaymentSucceededV1（可能重复）
-    O->>ODB: 消费记录 + 状态迁移，同一事务
-    O-->>MQ: ACK
+    participant DB as Order MySQL
+    participant MQ as RocketMQ
+    participant P as product-service
+    O->>DB: 同一事务取消订单并写入 Outbox
+    O->>MQ: Publisher 发送取消事件，失败时重试
+    MQ-->>P: OrderCanceledV1（可能重复）
+    P->>P: 同一事务记录消费并归还库存
+    P-->>MQ: ACK
 ```
 
 OOMALL [`OrderListener`](../../oomall/prodorder/src/main/java/cn/edu/xmu/oomall/order/service/OrderListener.java) 展示了 RocketMQ 事务监听器形状：
@@ -1103,9 +1027,9 @@ public RocketMQLocalTransactionState checkLocalTransaction(Message msg) {
 ### 11.3 测试与验收
 
 - 真实 RocketMQ 集成测试：生产、消费、Tag 路由；
-- 同一事件发送两次，订单只迁移一次、库存只归还一次；
+- 同一事件发送两次，库存只归还一次；
 - 消费者第一次抛异常，重试后成功；
-- MQ 停止期间完成支付，Outbox 保留；恢复 MQ 后订单最终变为 `PAID`；
+- MQ 停止期间取消订单，Outbox 保留事件，恢复 MQ 后库存最终归还；
 - 消费旧 `aggregateVersion` 不覆盖新搜索数据；
 - 无法处理的消息进入死信队列并产生告警，人工重放仍保持幂等。
 
@@ -1178,7 +1102,6 @@ OOMALL 用例 `testSearchProductsWithAllParams`、`testSearchProductsByNameOnly`
 /api/shops/**                                                   → shop
 /api/products/**、/api/merchant/products/**、
 /api/product-review-queue/**                                    → product
-/api/payments/**                                                → payment
 /api/search/products                                            → elasticsearch
 ```
 
@@ -1238,7 +1161,6 @@ sequenceDiagram
     participant G as Gateway
     participant S as Shop/Product
     participant O as Order
-    participant P as Payment/FakePay
     M->>G: 申请店铺
     A->>G: 批准店铺
     M->>G: 创建并上线商品
@@ -1247,13 +1169,15 @@ sequenceDiagram
     C->>G: 搜索并加入购物车
     C->>G: 创建订单
     G->>O: 下单并扣库存
-    C->>G: 创建支付并触发 FakePay
-    P-->>O: PaymentSucceededV1
+    C->>G: 确认订单
+    G->>O: 校验并标记为已支付
+    O-->>G: PAID
+    G-->>C: 已支付
     M->>G: 发货
     C->>G: 确认收货
 ```
 
-端到端断言不仅看 HTTP 200，还要检查：库存准确减少、订单快照不随商品变化、支付重复回调不重复处理、消息最终完成、搜索能反映上下架、各服务只能访问自己的数据库。
+端到端断言不仅看 HTTP 200，还要检查：库存准确减少、订单快照不随商品变化、重复确认订单不重复扣库存、消息最终完成、搜索能反映上下架、各服务只能访问自己的数据库。
 
 ### 14.3 CI 门禁
 
@@ -1268,7 +1192,7 @@ sequenceDiagram
 → 主分支部署测试环境并执行 E2E
 ```
 
-代码评审至少检查：Controller 是否越过 Application；是否直接访问其他服务数据库；金额类型；事务边界；写接口幂等；日志是否包含 `requestId/orderSn/outNo/eventId`；失败分支是否有测试。
+代码评审至少检查：Controller 是否越过 Application；是否直接访问其他服务数据库；金额类型；事务边界；写接口幂等；日志是否包含 `requestId/orderSn/eventId`；失败分支是否有测试。
 
 ### 14.4 部署与配置
 
@@ -1276,27 +1200,27 @@ sequenceDiagram
 
 - 随镜像：稳定默认值、路由结构、日志格式；
 - Nacos：非敏感且需要按环境调整的超时、开关、限流；
-- Secret/环境变量：数据库密码、Session 密钥、回调密钥。
+- Secret/环境变量：数据库密码、Session 密钥。
 
 Readiness 只有在服务能接流量时才成功；Liveness 只判断进程是否需要重启。不要把所有外部依赖都放进 Liveness，避免一个 Redis 故障导致所有服务反复重启。
 
 ### 14.5 故障演练
 
 - 清空 Redis：用户需要重新登录，商品事实和库存不丢失；
-- 停止 RocketMQ 后完成支付：支付已成功，恢复后订单最终变为已支付；
-- 同一支付消息和取消消息重复投递：状态与库存只变化一次；
+- 停止 RocketMQ 后取消订单，恢复后库存最终归还；
+- 重复确认订单或重复投递取消消息，状态与库存只变化一次；
 - 清空 Elasticsearch：MySQL 不受影响，重建后恢复搜索；
 - 杀死订单服务：重启后未完成 Outbox/消费任务可继续；
 - 商品服务超时：下单失败且不产生无库存对应的有效订单。
 
 ### 14.6 最终通过条件
 
-- 从 Gateway 完成商户开店、商品上架、顾客下单支付、发货收货闭环；
+- 从 Gateway 完成商户开店、商品上架、顾客下单并确认订单、发货收货闭环；
 - 各业务模块能用替身独立测试，也能在 Nacos 下联调；
 - 所有状态迁移、权限、金额、库存和幂等规则有自动化测试；
 - MySQL、Redis、RocketMQ、Elasticsearch 至少各有一组真实集成测试；
 - 全新机器按 README 可以启动，无需手工改源码；
-- 日志能用 Request ID、订单号、支付单号和事件 ID 追踪一次交易；
+- 日志能用 Request ID、订单号和事件 ID 追踪一次交易；
 - CI 中任一测试失败会阻止部署。
 
 ## 15. OOMALL 阅读方法
@@ -1315,7 +1239,6 @@ OOMALL 是实现参考，不是逐文件复制模板。阅读一个模块时按�
 | `shop` | [`Shop.java`](../../oomall/shop/src/main/java/cn/edu/xmu/oomall/shop/dao/bo/Shop.java) | 状态迁移与商户归属 |
 | `product` | [`Product.java`](../../oomall/product/src/main/java/cn/edu/xmu/oomall/product/model/Product.java) | 店铺商品、状态与库存职责 |
 | `prodorder` | [`prodorder`](../../oomall/prodorder/src/main/java/cn/edu/xmu/oomall/order) | 订单快照、边界和消息接口；注意部分未完成 |
-| `payment` | [`payment/domain`](../../oomall/payment/src/main/java/cn/edu/xmu/oomall/payment/domain) | 支付状态、Adapter 与 Repository |
 | `elasticsearch` | [`elasticsearch`](../../oomall/elasticsearch/src/main/java/cn/edu/xmu/oomall/elasticsearch) | 索引映射和搜索查询 |
 | `gateway` | [`gateway`](../../oomall/gateway/src/main) | 注册发现、路由和过滤器 |
 

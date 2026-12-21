@@ -8,7 +8,7 @@
 
 ```text
 商户申请店铺 → 平台审核 → 商户发布商品
-→ 顾客下单并支付 → 商户发货 → 顾客确认收货
+→ 顾客创建订单 → 确认订单（即已支付） → 商户发货 → 顾客确认收货
 ```
 
 范围外：优惠、退款/售后、物流、运费、仓储、配送轨迹。金额用“分”的整数，禁止 `double`；时间使用 `Instant` 或带明确时区的类型。
@@ -21,7 +21,7 @@
 | `customer` | 已实现注册、登录、退出、地址 | 后续购物车应经公开 Product 契约调用 |
 | `shop` | 已实现商户注册/登录、店铺申请、平台审核、上下线 | 已新增按商户查询店铺的内部服务方法 |
 | `product` | 正在完成商品基础、库存与 Shop OpenFeign 调用 | 工作区存在未提交的新代码与测试，先阅读再改 |
-| `prodorder`、`payment`、`elasticsearch`、`gateway` | 仍主要是工程骨架 | 按实验顺序逐步实现，不能跳过契约与测试 |
+| `prodorder`、`elasticsearch`、`gateway` | 仍主要是工程骨架 | 按实验顺序逐步实现，不能跳过契约与测试 |
 
 `docs/implementation-map.md` 中“当前仓库没有代码实现”的旧句已经失效，不可据此判断进度。
 
@@ -82,4 +82,4 @@ git diff --stat
 
 ## 7. 当前最自然的下一步
 
-优先把 Product 的现有未提交实现收口：核对 Shop 内部 API、OpenFeign 失败映射、商品/库存规则、迁移与测试是否闭环。通过 Product 回归后，再按 `implementation-map.md` 推进 Customer 购物车；订单、支付、MQ、搜索与 Gateway 必须在各自前置契约和阶段完成后再开始。
+优先把 Product 的现有未提交实现收口：核对 Shop 内部 API、OpenFeign 失败映射、商品/库存规则、迁移与测试是否闭环。通过 Product 回归后，再按 `implementation-map.md` 推进 Customer 购物车；订单、MQ、搜索与 Gateway 必须在各自前置契约和阶段完成后再开始。

@@ -9,8 +9,8 @@
 | 3 | `product` | Product/Snapshot、Stock Port、管理 API | 商品审核、上下线、条件扣减、Cache Aside 和并发测试 |
 | 4 | `customer` | CartItem、ProductClient、Cart API | 合并购物车、归属检查、价格变化展示 |
 | 5 | `prodorder` | Order、AddressSnapshot、OrderItem 和跨服务 Port | 订单快照、幂等创建、取消归还库存、状态测试 |
-| 6 | `payment` | PayTrans、PayAdaptor、Fake Callback API | FakePay、金额校验、回调幂等和主动查询 |
-| 7 | `product/payment/prodorder` | V1 Event、Transaction Listener/Consumer 契约 | 可靠发布、回查、消费去重和死信演练 |
+| 6 | `prodorder` | 确认订单即视为已支付 | 订单归属、重复确认和并发取消测试 |
+| 7 | `product/prodorder` | V1 Event、Transaction Listener/Consumer 契约 | 可靠发布、回查、消费去重和死信演练 |
 | 8 | `prodorder` | 订单状态机 | 商户标记发货、顾客确认收货、资源归属测试 |
 | 9 | `elasticsearch` | ProductChangedV1、ProductDocument、Search API | 增量索引、旧事件过滤、全量重建和搜索测试 |
 | 10 | `gateway` 与最小闭环服务 | Nacos 配置、Gateway Route、OpenFeign 依赖 | Client Adapter、超时、错误映射、Route Test 和端到端验收 |

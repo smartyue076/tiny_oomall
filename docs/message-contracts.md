@@ -4,7 +4,6 @@
 
 | Topic | Producer | Consumer | Payload |
 | --- | --- | --- | --- |
-| `payment-succeeded-v1` | payment | prodorder | `PaymentSucceededV1` |
 | `order-canceled-v1` | prodorder | product | `OrderCanceledV1` |
 | `product-changed-v1` | product | elasticsearch | `ProductChangedV1` |
 
