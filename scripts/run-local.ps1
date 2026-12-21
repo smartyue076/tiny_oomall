@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('customer', 'shop', 'product')]
+    [ValidateSet('customer', 'shop', 'product', 'prodorder')]
     [string]$Module = 'customer',
     [int]$MysqlPort = 3307,
     [int]$RedisPort = 6380,
@@ -24,7 +24,7 @@ $jar = Join-Path $projectRoot "$Module/target/$Module-$($pom.project.version).ja
 if (-not (Test-Path -LiteralPath $jar)) { throw "Missing JAR: $jar" }
 
 $requiredPorts = @($MysqlPort)
-if ($Module -ne 'customer') { $requiredPorts += $RedisPort }
+if ($Module -in 'shop', 'product') { $requiredPorts += $RedisPort }
 foreach ($port in $requiredPorts) {
     $client = New-Object System.Net.Sockets.TcpClient
     try {

@@ -1,3 +1,37 @@
-spring: { application: { name: prodorder } }
-server: { port: 8084 }
-management: { endpoints: { web: { exposure: { include: health,info } } } }
+spring:
+  application:
+    name: prodorder
+  cloud:
+    openfeign:
+      client:
+        config:
+          default:
+            connectTimeout: 2000
+            readTimeout: 3000
+  datasource:
+    url: "jdbc:mysql://localhost:3306/prodorder?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC"
+    username: tiny_oomall
+    password: ${PRODORDER_DB_PASSWORD:tiny_oomall}
+
+mybatis:
+  mapper-locations: classpath*:mapper/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+
+server:
+  port: 8084
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+customer-service:
+  base-url: ${CUSTOMER_SERVICE_BASE_URL:http://127.0.0.1:8081}
+shop-service:
+  base-url: ${SHOP_SERVICE_BASE_URL:http://127.0.0.1:8082}
+product-service:
+  base-url: ${PRODUCT_SERVICE_BASE_URL:http://127.0.0.1:8083}
+internal:
+  service-token: ${INTERNAL_SERVICE_TOKEN:tiny-oomall-internal}

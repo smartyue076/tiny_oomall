@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.edu.ecnu.oomall.prodorder.repository.OrderRepository">
+    <sql id="columns">
+        id, order_sn, customer_id, shop_id, consignee, mobile, address, message, product_amount,
+        status, payment_deadline, shipped_at, completed_at, created_at, request_id, request_hash
+    </sql>
+
+    <select id="findByRequest" resultType="cn.edu.ecnu.oomall.prodorder.domain.Order">
+        SELECT <include refid="columns"/> FROM order_order
+        WHERE customer_id = #{customerId} AND request_id = #{requestId}
+    </select>
+
+    <select id="findOwned" resultType="cn.edu.ecnu.oomall.prodorder.domain.Order">
+        SELECT <include refid="columns"/> FROM order_order WHERE id = #{id}
+        <if test="customerId != null">AND customer_id = #{customerId}</if>
+        <if test="shopId != null">AND shop_id = #{shopId}</if>
+    </select>
+
+    <select id="items" resultType="cn.edu.ecnu.oomall.prodorder.domain.OrderItem">
+        SELECT product_id, product_name, price, quantity FROM order_item WHERE order_id = #{orderId} ORDER BY id
+    </select>
+
+    <insert id="insert">
+        INSERT INTO order_order (order_sn, customer_id, shop_id, consignee, mobile, address, message,
+                                 product_amount, status, payment_deadline, request_id, request_hash)
+        VALUES (#{orderSn}, #{customerId}, #{shopId}, #{consignee}, #{mobile}, #{address}, #{message},
+                #{productAmount}, #{status}, #{paymentDeadline}, #{requestId}, #{requestHash})
+    </insert>
+
+    <insert id="insertItems">
+        INSERT INTO order_item (order_id, product_id, product_name, price, quantity) VALUES
+        <foreach collection="items" item="item" separator=",">
+            (#{orderId}, #{item.productId}, #{item.productName}, #{item.price}, #{item.quantity})
+        </foreach>
+    </insert>
+
+    <sql id="conditions">
+        <where>
+            <if test="filter.customerId != null">AND customer_id = #{filter.customerId}</if>
+            <if test="filter.shopId != null">AND shop_id = #{filter.shopId}</if>
+            <if test="filter.status != null">AND status = #{filter.status}</if>
+            <if test="filter.begin != null">AND created_at >= #{filter.begin}</if>
+            <if test="filter.end != null">AND created_at &lt;= #{filter.end}</if>
+        </where>
+    </sql>
+
+    <select id="list" resultType="cn.edu.ecnu.oomall.prodorder.domain.Order">
+        SELECT <include refid="columns"/> FROM order_order <include refid="conditions"/>
+        ORDER BY created_at DESC, id DESC LIMIT #{size} OFFSET #{offset}
+    </select>
+
+    <select id="count" resultType="long">
+        SELECT COUNT(*) FROM order_order <include refid="conditions"/>
+    </select>
+
+    <update id="change">
+        UPDATE order_order SET status = #{next}
+        <if test="next.name() == 'SHIPPED'">, shipped_at = CURRENT_TIMESTAMP(6)</if>
+        <if test="next.name() == 'COMPLETED'">, completed_at = CURRENT_TIMESTAMP(6)</if>
+        WHERE id = #{id} AND status = #{previous}
+        <if test="next.name() == 'PAID'">AND payment_deadline > CURRENT_TIMESTAMP(6)</if>
+    </update>
+
+    <select id="expired" resultType="long">
+        SELECT id FROM order_order WHERE status = 'PENDING_PAYMENT' AND payment_deadline &lt;= CURRENT_TIMESTAMP(6)
+    </select>
+
+    <insert id="recordCancellation">
+        INSERT INTO order_canceled_event (order_sn) VALUES (#{orderSn})
+    </insert>
+    <insert id="recordRetry">
+        INSERT INTO order_restore_retry (order_sn) VALUES (#{orderSn})
+    </insert>
+    <select id="retries" resultType="string">
+        SELECT order_sn FROM order_restore_retry
+    </select>
+    <delete id="removeRetry">
+        DELETE FROM order_restore_retry WHERE order_sn = #{orderSn}
+    </delete>
+</mapper>

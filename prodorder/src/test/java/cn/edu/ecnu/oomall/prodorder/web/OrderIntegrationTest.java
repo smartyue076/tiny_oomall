@@ -1,0 +1,324 @@
+package cn.edu.ecnu.oomall.prodorder.web;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import jakarta.servlet.http.Cookie;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+import cn.edu.ecnu.oomall.prodorder.service.OrderService;
+
+@SpringBootTest(properties = "internal.service-token=test-token")
+@AutoConfigureMockMvc
+@Testcontainers
+class OrderIntegrationTest {
+    @Container
+    static final MySQLContainer<?> mysql = new MySQLContainer<>("mysql:8.4");
+    private static final ObjectMapper json = new ObjectMapper();
+    private static final Cookie customer = new Cookie("JSESSIONID", "alice");
+    private static final String ORDERS = "/api/orders";
+    private static final String SHOP = "/api/shops/7/orders";
+    private static final String BODY = """
+            {"cartItemIds":[1,2],"addressId":3,"requestId":"first","message":"hello"}
+            """;
+    private static final Set<String> deductions = ConcurrentHashMap.newKeySet();
+    private static final Set<String> restorations = ConcurrentHashMap.newKeySet();
+    private static HttpServer server;
+    private static volatile int secondShop;
+    private static volatile boolean failRestore;
+    private static volatile boolean delayDeduction;
+
+    @Autowired MockMvc mvc;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired OrderService service;
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) throws IOException {
+        registry.add("spring.datasource.url", mysql::getJdbcUrl);
+        registry.add("spring.datasource.username", mysql::getUsername);
+        registry.add("spring.datasource.password", mysql::getPassword);
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/", OrderIntegrationTest::handle);
+        server.start();
+        String url = "http://127.0.0.1:" + server.getAddress().getPort();
+        registry.add("customer-service.base-url", () -> url);
+        registry.add("shop-service.base-url", () -> url);
+        registry.add("product-service.base-url", () -> url);
+    }
+
+    private static void handle(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            String path = exchange.getRequestURI().getPath();
+            var headers = exchange.getRequestHeaders();
+            JsonNode body = json.readTree(exchange.getRequestBody());
+            String data;
+            if (path.equals("/api/auth/sessions/current")) {
+                data = "JSESSIONID=alice".equals(headers.getFirst("Cookie")) ? "11" : "12";
+            } else if (path.equals("/api/merchant/shop/detail")) {
+                data = "owner".equals(headers.getFirst("X-Session-Id")) ? "{\"id\":7}" : "{\"id\":8}";
+            } else if (path.equals("/api/internal/customers/11/addresses/3")
+                    && "true".equals(headers.getFirst("X-Internal-Call"))) {
+                data = """
+                        {"consignee":"Alice","mobile":"13800000000","address":"Shanghai"}
+                        """;
+            } else if (!"test-token".equals(headers.getFirst("X-Internal-Service-Token"))) {
+                exchange.sendResponseHeaders(401, -1);
+                return;
+            } else if (path.endsWith("/cart/selections") && body.path("customerId").asLong() == 11) {
+                data = """
+                        [{"productId":20,"quantity":2},{"productId":21,"quantity":1}]
+                        """;
+            } else if (path.endsWith("/products/snapshots")) {
+                data = """
+                        [{"productId":21,"shopId":%d,"name":"pen","price":50,"stock":1},
+                         {"productId":20,"shopId":7,"name":"book","price":120,"stock":2}]
+                        """.formatted(secondShop);
+            } else if (path.endsWith("/products/deduct")) {
+                if (!deductions.isEmpty() || body.path("items").size() != 2
+                        || body.path("items").get(0).path("quantity").asInt() != 2) {
+                    exchange.sendResponseHeaders(409, -1);
+                    return;
+                }
+                deductions.add(body.path("operationId").asText());
+                if (delayDeduction) {
+                    try {
+                        Thread.sleep(3500);
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                data = "{}";
+            } else if (path.endsWith("/products/restore") && deductions.contains(body.path("sourceOperationId").asText())) {
+                if (failRestore) {
+                    exchange.sendResponseHeaders(503, -1);
+                    return;
+                }
+                restorations.add(body.path("operationId").asText());
+                data = "{}";
+            } else {
+                exchange.sendResponseHeaders(404, -1);
+                return;
+            }
+            byte[] response = ("{\"code\":\"OK\",\"data\":" + data + "}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+        }
+    }
+
+    @BeforeEach
+    void reset() {
+        for (String table : new String[]{"order_item", "order_order", "order_canceled_event", "order_restore_retry"}) {
+            jdbc.update("DELETE FROM " + table);
+        }
+        deductions.clear();
+        restorations.clear();
+        secondShop = 7;
+        failRestore = false;
+        delayDeduction = false;
+    }
+
+    @AfterAll
+    static void stop() {
+        if (server != null) {
+            server.stop(0);
+        }
+    }
+
+    private MockHttpServletRequestBuilder create(String body) {
+        return post(ORDERS).cookie(customer).contentType("application/json").content(body);
+    }
+
+    private String createOrder() throws Exception {
+        String response = mvc.perform(create(BODY)).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.productAmount").value(290))
+                .andExpect(jsonPath("$.data.items[0].price").value(120))
+                .andExpect(jsonPath("$.data.consignee").value("Alice"))
+                .andExpect(jsonPath("$.data.status").value("PENDING_PAYMENT"))
+                .andReturn().getResponse().getContentAsString();
+        return "/" + json.readTree(response).at("/data/id").asLong();
+    }
+
+    private void checkRows(int orders, int events) {
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_order", Integer.class)).isEqualTo(orders);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_item", Integer.class)).isEqualTo(2 * orders);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_canceled_event", Integer.class)).isEqualTo(events);
+    }
+
+    @Test
+    void snapshotsReplayAndOwnership() throws Exception {
+        String id = createOrder();
+        assertThat(createOrder()).isEqualTo(id);
+        mvc.perform(create(BODY.replace("hello", "other"))).andExpect(status().isConflict());
+        mvc.perform(get(ORDERS + id).cookie(customer)).andExpect(status().isOk());
+        mvc.perform(get(ORDERS + id).cookie(new Cookie("JSESSIONID", "bob"))).andExpect(status().isNotFound());
+        mvc.perform(get(ORDERS).cookie(customer).param("status", "PENDING_PAYMENT"))
+                .andExpect(jsonPath("$.data.totalElements").value(1));
+        mvc.perform(get(SHOP).header("X-Session-Id", "owner")).andExpect(jsonPath("$.data.totalElements").value(1));
+        mvc.perform(get(ORDERS)).andExpect(status().isUnauthorized());
+        checkRows(1, 0);
+        assertThat(deductions).hasSize(1);
+    }
+
+    @Test
+    void deductionTimeoutRestoresByOperationId() throws Exception {
+        delayDeduction = true;
+        mvc.perform(create(BODY)).andExpect(status().isServiceUnavailable());
+        checkRows(0, 0);
+        assertThat(deductions).hasSize(1);
+        assertThat(restorations).containsExactly("restore-" + deductions.iterator().next());
+    }
+
+    @Test
+    void rejectsClientPriceAndInvalidFilters() throws Exception {
+        mvc.perform(create(BODY.replace("{", "{\"price\":1,"))).andExpect(status().isBadRequest());
+        mvc.perform(get(ORDERS).cookie(customer).param("page", "-1")).andExpect(status().isBadRequest());
+        mvc.perform(get(ORDERS).cookie(customer).param("begin", "2026-02-01T00:00:00Z")
+                .param("end", "2026-01-01T00:00:00Z")).andExpect(status().isBadRequest());
+        checkRows(0, 0);
+        assertThat(deductions).isEmpty();
+    }
+
+    @Test
+    void crossShopRejectedBeforeDeduction() throws Exception {
+        secondShop = 8;
+        mvc.perform(create(BODY)).andExpect(status().isBadRequest());
+        checkRows(0, 0);
+        assertThat(deductions).isEmpty();
+    }
+
+    @Test
+    void paymentDeliveryAndReceipt() throws Exception {
+        String id = createOrder();
+        String deliver = SHOP + id + "/deliver";
+        mvc.perform(put(deliver).header("X-Session-Id", "owner")).andExpect(status().isConflict());
+        for (int i = 0; i < 2; i++) {
+            mvc.perform(put(ORDERS + id + "/confirm-payment").cookie(customer))
+                    .andExpect(jsonPath("$.data.status").value("PAID"));
+        }
+        mvc.perform(put(ORDERS + id + "/cancel").cookie(customer)).andExpect(status().isConflict());
+        mvc.perform(put(deliver).header("X-Session-Id", "other")).andExpect(status().isForbidden());
+        mvc.perform(put(deliver).header("X-Session-Id", "owner")).andExpect(jsonPath("$.data.shippedAt").isNotEmpty());
+        mvc.perform(put(ORDERS + id + "/confirm").cookie(customer))
+                .andExpect(jsonPath("$.data.completedAt").isNotEmpty());
+        assertThat(createOrder()).isEqualTo(id);
+        mvc.perform(get(ORDERS + id).cookie(customer)).andExpect(jsonPath("$.data.status").value("COMPLETED"));
+        checkRows(1, 0);
+        assertThat(deductions).hasSize(1);
+    }
+
+    @Test
+    void cancelOnlyOnceByOwner() throws Exception {
+        String path = ORDERS + createOrder() + "/cancel";
+        mvc.perform(put(path).cookie(new Cookie("JSESSIONID", "bob"))).andExpect(status().isNotFound());
+        mvc.perform(put(path).cookie(customer)).andExpect(jsonPath("$.data.status").value("CANCELED"));
+        mvc.perform(put(path).cookie(customer)).andExpect(status().isConflict());
+        checkRows(1, 1);
+        assertThat(jdbc.queryForObject("SELECT order_sn FROM order_canceled_event", String.class))
+                .isEqualTo(deductions.iterator().next());
+    }
+
+    @Test
+    void onlyExpiredPendingOrdersAreCanceled() throws Exception {
+        String id = createOrder();
+        service.cancelExpired();
+        checkRows(1, 0);
+        jdbc.update("UPDATE order_order SET payment_deadline = NOW() - INTERVAL 1 MINUTE");
+        mvc.perform(put(ORDERS + id + "/confirm-payment").cookie(customer)).andExpect(status().isConflict());
+        service.cancelExpired();
+        service.cancelExpired();
+        mvc.perform(put(ORDERS + id + "/cancel").cookie(customer)).andExpect(status().isConflict());
+        checkRows(1, 1);
+    }
+
+    private void race(MockHttpServletRequestBuilder first, MockHttpServletRequestBuilder second,
+                      int a, int b) throws Exception {
+        var pool = Executors.newFixedThreadPool(2);
+        var start = new CountDownLatch(1);
+        try {
+            var left = pool.submit(() -> {
+                start.await();
+                return mvc.perform(first).andReturn().getResponse().getStatus();
+            });
+            var right = pool.submit(() -> {
+                start.await();
+                return mvc.perform(second).andReturn().getResponse().getStatus();
+            });
+            start.countDown();
+            assertThat(new int[]{left.get(15, TimeUnit.SECONDS), right.get(15, TimeUnit.SECONDS)})
+                    .containsExactlyInAnyOrder(a, b);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void lastStockAndConcurrentReplay() throws Exception {
+        race(create(BODY), create(BODY), 201, 201);
+        checkRows(1, 0);
+        assertThat(deductions).hasSize(1);
+        assertThat(restorations).isEmpty();
+    }
+
+    @Test
+    void onlyOneRequestGetsLastStock() throws Exception {
+        race(create(BODY), create(BODY.replace("first", "second")), 201, 409);
+        checkRows(1, 0);
+        assertThat(deductions).hasSize(1);
+        assertThat(restorations).isEmpty();
+    }
+
+    @Test
+    void paymentAndCancelCannotBothWin() throws Exception {
+        String path = ORDERS + createOrder();
+        race(put(path + "/confirm-payment").cookie(customer), put(path + "/cancel").cookie(customer), 200, 409);
+        String status = jdbc.queryForObject("SELECT status FROM order_order", String.class);
+        assertThat(status).isIn("CANCELED", "PAID");
+        checkRows(1, "CANCELED".equals(status) ? 1 : 0);
+    }
+
+    @Test
+    void failedItemWriteRollsBackAndRetriesRestoration() {
+        failRestore = true;
+        jdbc.execute("ALTER TABLE order_item ADD CONSTRAINT fail_item CHECK (quantity = 0)");
+        try {
+            assertThatThrownBy(() -> mvc.perform(create(BODY))).hasRootCauseInstanceOf(java.sql.SQLException.class);
+        } finally {
+            jdbc.execute("ALTER TABLE order_item DROP CHECK fail_item");
+        }
+        checkRows(0, 0);
+        assertThat(deductions).hasSize(1);
+        failRestore = false;
+        service.retryRestorations();
+        service.retryRestorations();
+        assertThat(restorations).containsExactly("restore-" + deductions.iterator().next());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_restore_retry", Integer.class)).isZero();
+    }
+}
