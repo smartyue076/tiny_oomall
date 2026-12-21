@@ -255,6 +255,13 @@ class ProductServiceTest {
         }
 
         @Override
+        public List<Product> findOnlineByIds(List<Long> ids) {
+            return savedProducts.stream()
+                    .filter(product -> ids.contains(product.getId()) && product.getStatus() == ProductStatus.ONLINE)
+                    .toList();
+        }
+
+        @Override
         public List<Product> findOnlineProducts(String name, int limit, long offset) {
             return List.of();
         }

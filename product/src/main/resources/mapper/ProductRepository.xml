@@ -48,6 +48,15 @@
           AND status = 'ONLINE'
     </select>
 
+    <select id="findOnlineByIds" resultMap="ProductResult">
+        SELECT id, shop_id, name, price, stock
+        FROM goods_product
+        WHERE status = 'ONLINE' AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </select>
+
     <select id="findOnlineProducts" resultMap="ProductResult">
         SELECT <include refid="ProductColumns"/>
         FROM goods_product

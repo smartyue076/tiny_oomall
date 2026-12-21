@@ -18,6 +18,8 @@ public interface ProductRepository {
 
     Optional<Product> findOnlineById(Long id);
 
+    List<Product> findOnlineByIds(@Param("ids") List<Long> ids);
+
     List<Product> findOnlineProducts(@Param("name") String name, @Param("limit") int limit,
                                      @Param("offset") long offset);
 

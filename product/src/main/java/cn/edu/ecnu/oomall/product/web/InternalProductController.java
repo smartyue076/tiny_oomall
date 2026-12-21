@@ -2,6 +2,7 @@ package cn.edu.ecnu.oomall.product.web;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.List;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -15,6 +16,9 @@ import cn.edu.ecnu.oomall.core.api.ApiResponse;
 import cn.edu.ecnu.oomall.core.exception.BusinessException;
 import cn.edu.ecnu.oomall.product.service.ProductService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 
 @RestController
 @RequestMapping("/api/internal")
@@ -28,6 +32,18 @@ public class InternalProductController {
         this.service = service;
         this.serviceToken = serviceToken;
     }
+
+    @PostMapping("/products/snapshots")
+    ApiResponse<List<ProductSnapshot>> snapshots(
+            @RequestHeader(value = "X-Internal-Service-Token", required = false) String token,
+            @RequestBody @NotEmpty List<@NotNull @Positive Long> ids) {
+        requireInternalToken(token);
+        return ApiResponse.ok(service.getOnlineProductsByIds(ids).stream()
+                .map(product -> new ProductSnapshot(product.getId(), product.getShopId(), product.getName(),
+                        product.getPrice(), product.getStock())).toList());
+    }
+
+    public record ProductSnapshot(Long productId, Long shopId, String name, long price, int stock) { }
 
     @PostMapping("/products/deduct")
     ApiResponse<DeductProductsResponse> deduct(

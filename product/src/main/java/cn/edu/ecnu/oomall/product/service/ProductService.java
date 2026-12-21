@@ -101,6 +101,10 @@ public class ProductService {
         return new PageImpl<>(productsInPage, PageRequest.of(page, pageSize), total);
     }
 
+    public List<Product> getOnlineProductsByIds(List<Long> ids) {
+        return products.findOnlineByIds(ids);
+    }
+
     public Product getOnlineProduct(Long productId) {
         String key = detailCacheKey(productId);
         try {
@@ -240,6 +244,7 @@ public class ProductService {
 
     private ShopSnapshot findMerchantShop(Long merchantId) {
         try {
+            // 调用 shop 服务的内部接口获取店铺信息，判断商户是否有店铺以及店铺是否处于经营状态
             ApiResponse<ShopSnapshot> response = shopClient.findByMerchantId(merchantId);
             ShopSnapshot shop = response.data();
             if (shop == null || !merchantId.equals(shop.merchantId())) {

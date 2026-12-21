@@ -8,6 +8,8 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -18,6 +20,9 @@ import cn.edu.ecnu.oomall.product.domain.Product;
 import cn.edu.ecnu.oomall.product.service.ProductService;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 
 @RestController
 @RequestMapping("/api")
@@ -43,6 +48,18 @@ public class ProductController {
                 views, productPage.getPageable(), productPage.getTotalElements());
         return ApiResponse.ok(viewPage);
     }
+
+    @PostMapping("/products/briefs")
+    ApiResponse<List<ProductBrief>> briefs(@RequestBody @NotEmpty List<@NotNull @Positive Long> ids) {
+        List<ProductBrief> briefs = new ArrayList<>();
+        for (Product product : service.getOnlineProductsByIds(ids)) {
+            briefs.add(new ProductBrief(product.getId(), product.getName(), product.getPrice(),
+                    product.getStock() > 0));
+        }
+        return ApiResponse.ok(briefs);
+    }
+
+    public record ProductBrief(Long productId, String name, Long currentPrice, boolean purchasable) { }
 
     @GetMapping("/products/{productId}")
     ApiResponse<PublicProductView> getOnlineProduct(@PathVariable Long productId) {
