@@ -22,6 +22,8 @@ import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -309,7 +311,7 @@ public class ProductService {
             }
         }
 
-        request.items().forEach(item -> deleteProductDetailCache(item.productId()));
+        evictAfterCommit(request.items());
         return new DeductProductsResponse(request.operationId(), request.orderSn(), false);
     }
 
@@ -352,8 +354,21 @@ public class ProductService {
             }
         }
 
-        items.forEach(item -> deleteProductDetailCache(item.productId()));
+        evictAfterCommit(items);
         return new RestoreProductsResponse(request.operationId(), sourceOperation.getOrderSn(), false);
+    }
+
+    private void evictAfterCommit(List<DeductItemRequest> items) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            items.forEach(item -> deleteProductDetailCache(item.productId()));
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                items.forEach(item -> deleteProductDetailCache(item.productId()));
+            }
+        });
     }
 
     private static String detailCacheKey(Long productId) {
