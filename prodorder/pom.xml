@@ -8,6 +8,11 @@
     <artifactId>prodorder</artifactId>
     <dependencies>
         <dependency>
+            <groupId>cn.edu.ecnu</groupId>
+            <artifactId>messaging</artifactId>
+            <version>0.1.0-SNAPSHOT</version>
+        </dependency>
+        <dependency>
             <groupId>org.springframework.cloud</groupId>
             <artifactId>spring-cloud-starter-openfeign</artifactId>
         </dependency>

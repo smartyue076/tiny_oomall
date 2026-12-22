@@ -35,7 +35,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import cn.edu.ecnu.oomall.prodorder.service.OrderService;
 
-@SpringBootTest(properties = "internal.service-token=test-token")
+@SpringBootTest(properties = {"internal.service-token=test-token", "rocketmq.initial-delay=3600000"})
 @AutoConfigureMockMvc
 @Testcontainers
 class OrderIntegrationTest {
@@ -135,7 +135,7 @@ class OrderIntegrationTest {
 
     @BeforeEach
     void reset() {
-        for (String table : new String[]{"order_item", "order_order", "order_canceled_event", "order_restore_retry"}) {
+        for (String table : new String[]{"order_item", "order_order", "event_publish_record", "order_restore_retry"}) {
             jdbc.update("DELETE FROM " + table);
         }
         deductions.clear();
@@ -169,7 +169,7 @@ class OrderIntegrationTest {
     private void checkRows(int orders, int events) {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_order", Integer.class)).isEqualTo(orders);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_item", Integer.class)).isEqualTo(2 * orders);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_canceled_event", Integer.class)).isEqualTo(events);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM event_publish_record", Integer.class)).isEqualTo(events);
     }
 
     @Test
@@ -245,8 +245,14 @@ class OrderIntegrationTest {
         mvc.perform(put(path).cookie(customer)).andExpect(jsonPath("$.data.status").value("CANCELED"));
         mvc.perform(put(path).cookie(customer)).andExpect(status().isConflict());
         checkRows(1, 1);
-        assertThat(jdbc.queryForObject("SELECT order_sn FROM order_canceled_event", String.class))
+        assertThat(jdbc.queryForObject("SELECT payload->>'$.orderSn' FROM event_publish_record", String.class))
                 .isEqualTo(deductions.iterator().next());
+    }
+
+    @Test
+    void outboxSurvivesBrokerOutageAndRoutesByTag() throws Exception {
+        mvc.perform(put(ORDERS + createOrder() + "/cancel").cookie(customer)).andExpect(status().isOk());
+        RocketMqFixture.verifyRecovery(jdbc, deductions.iterator().next());
     }
 
     @Test

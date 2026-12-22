@@ -67,7 +67,10 @@
     </select>
 
     <insert id="recordCancellation">
-        INSERT INTO order_canceled_event (order_sn) VALUES (#{orderSn})
+        INSERT INTO event_publish_record (event_id, payload)
+        VALUES (CONCAT('cancel-', #{orderSn}), JSON_OBJECT(
+            'eventId', CONCAT('cancel-', #{orderSn}), 'version', 1,
+            'occurredAt', DATE_FORMAT(UTC_TIMESTAMP(6), '%Y-%m-%dT%H:%i:%s.%fZ'), 'orderSn', #{orderSn}))
     </insert>
     <insert id="recordRetry">
         INSERT INTO order_restore_retry (order_sn) VALUES (#{orderSn})
