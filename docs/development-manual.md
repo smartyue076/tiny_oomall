@@ -906,7 +906,7 @@ OOMALL [`CustomerController`](../../oomall/prodorder/src/main/java/cn/edu/xmu/oo
 }
 ```
 
-响应必须返回 `id, orderSn, shopId, productAmount, status, paymentDeadline` 和订单项快照。相同 `requestId`、相同顾客重复请求时返回首次结果；相同 requestId 但请求内容不同则返回幂等冲突。
+响应必须返回 `id, orderSn, shopId, productAmount, status, paymentDeadline` 和订单项快照。同一顾客使用相同 `requestId` 重试时，直接返回首次创建结果，不比较请求内容。发起新订单时，客户端应生成新的 `requestId`。
 
 ### 9.3 数据与快照
 

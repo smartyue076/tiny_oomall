@@ -3,7 +3,7 @@
 <mapper namespace="cn.edu.ecnu.oomall.prodorder.repository.OrderRepository">
     <sql id="columns">
         id, order_sn, customer_id, shop_id, consignee, mobile, address, message, product_amount,
-        status, payment_deadline, shipped_at, completed_at, created_at, request_id, request_hash
+        status, payment_deadline, shipped_at, completed_at, created_at, request_id
     </sql>
 
     <select id="findByRequest" resultType="cn.edu.ecnu.oomall.prodorder.domain.Order">
@@ -23,9 +23,9 @@
 
     <insert id="insert">
         INSERT INTO order_order (order_sn, customer_id, shop_id, consignee, mobile, address, message,
-                                 product_amount, status, payment_deadline, request_id, request_hash)
+                                 product_amount, status, payment_deadline, request_id)
         VALUES (#{orderSn}, #{customerId}, #{shopId}, #{consignee}, #{mobile}, #{address}, #{message},
-                #{productAmount}, #{status}, #{paymentDeadline}, #{requestId}, #{requestHash})
+                #{productAmount}, #{status}, #{paymentDeadline}, #{requestId})
     </insert>
 
     <insert id="insertItems">

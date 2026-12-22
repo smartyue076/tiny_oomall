@@ -1,13 +1,9 @@
 package cn.edu.ecnu.oomall.prodorder.service;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -86,14 +82,13 @@ public class OrderService {
      * 将顾客勾选的同一店铺的购物车项创建为一笔订单。
      *
      * @param ids 对应 customer_cart.id，由顾客服务校验归属并查出商品 ID 和数量
-     * @param requestId 同一顾客重试下单时沿用的请求标识
+     * @param requestId 同一顾客重试下单时沿用的请求标识（前端保证生成的同一人的同一订单，requestId相同）
      */
     public OrderDetail create(Long customerId, List<Long> ids, Long addressId, String message, String requestId) {
         // 先检查幂等记录，避免重试时因购物车或商品价格变化而重复结算。
-        String hash = requestHash(ids, addressId, message);
         Order existing = orders.findByRequest(customerId, requestId).orElse(null);
         if (existing != null) {
-            return replay(existing, hash);
+            return replay(existing);
         }
 
         // 获取购物车数据
@@ -102,14 +97,14 @@ public class OrderService {
             throw new BusinessException("CART_INVALID", HttpStatus.BAD_REQUEST, "invalid cart selection");
         }
         CustomerClient.Address address = customers.address(customerId, addressId).data();
-        // 按商品 ID 关联购物车数量和最新商品快照，两个服务返回的顺序可能不同。
+        // 按商品 ID 关联购物车数量和最新商品快照
         Map<Long, Product> snapshots = new HashMap<>();
         for (Product product : products.snapshots(token, selected.stream().map(Selection::productId).toList()).data()) {
             snapshots.put(product.productId(), product);
         }
         List<OrderItem> items = new ArrayList<>();
         Long shopId = null;
-        // 订单总额以分为单位，按下单时的商品单价 × 购物车数量逐项累加。
+        // 计算订单总额
         long amount = 0;
         for (Selection selection : selected) {
             Product product = snapshots.get(selection.productId());
@@ -132,7 +127,7 @@ public class OrderService {
         String sn = UUID.randomUUID().toString();
         Order order = new Order(null, sn, customerId, shopId, address.consignee(), address.mobile(), address.address(),
                 message, amount, OrderStatus.PENDING_PAYMENT, Instant.now().plus(30, ChronoUnit.MINUTES),
-                null, null, null, requestId, hash);
+                null, null, null, requestId);
         List<StockItem> stock = items.stream().map(item -> new StockItem(item.productId(), item.quantity())).toList();
         // 本地事务只能回滚订单和订单项。远程扣减成功后若本地写入失败，需要主动归还库存。
         AtomicBoolean deducted = new AtomicBoolean();
@@ -158,27 +153,13 @@ public class OrderService {
                 compensate(sn);
             } else if (exception instanceof DuplicateKeyException) {
                 Order winner = orders.findByRequest(customerId, requestId).orElseThrow(() -> exception);
-                return replay(winner, hash);
+                return replay(winner);
             }
             throw exception;
         }
     }
 
-    private String requestHash(List<Long> ids, Long addressId, String message) {
-        // 排序后再计算摘要，使勾选顺序不影响幂等判断；用不同前缀区分未留言和空字符串。
-        String content = ids.stream().sorted().toList() + ":" + addressId + ":" + (message == null ? "-" : "+" + message);
-        try {
-            byte[] hash = MessageDigest.getInstance("SHA-256").digest(content.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(hash);
-        } catch (NoSuchAlgorithmException exception) {
-            throw new AssertionError(exception);
-        }
-    }
-
-    private OrderDetail replay(Order order, String hash) {
-        if (!order.requestHash().equals(hash)) {
-            throw new BusinessException("REQUEST_CONFLICT", HttpStatus.CONFLICT, "request id already used");
-        }
+    private OrderDetail replay(Order order) {
         return new OrderDetail(order.atCreation(), orders.items(order.id()));
     }
 

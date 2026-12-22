@@ -176,7 +176,9 @@ class OrderIntegrationTest {
     void snapshotsReplayAndOwnership() throws Exception {
         String id = createOrder();
         assertThat(createOrder()).isEqualTo(id);
-        mvc.perform(create(BODY.replace("hello", "other"))).andExpect(status().isConflict());
+        mvc.perform(create(BODY.replace("hello", "other"))).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.id").value(Long.parseLong(id.substring(1))))
+                .andExpect(jsonPath("$.data.message").value("hello"));
         mvc.perform(get(ORDERS + id).cookie(customer)).andExpect(status().isOk());
         mvc.perform(get(ORDERS + id).cookie(new Cookie("JSESSIONID", "bob"))).andExpect(status().isNotFound());
         mvc.perform(get(ORDERS).cookie(customer).param("status", "PENDING_PAYMENT"))
