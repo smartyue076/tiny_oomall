@@ -2,13 +2,26 @@
 
 tiny-oomall 是一个覆盖需求、设计、实现、测试和部署的 Spring Boot 商城教学项目。
 
-当前已完成工程基线、`customer` 服务，以及 `shop` 服务的商户注册登录、店铺申请、平台审核和上下线流程。Java 包名统一为 `cn.edu.ecnu.oomall`，不再使用 `xmu`。
+当前包含顾客、店铺、商品、订单和商品搜索服务。Java 包名统一为 `cn.edu.ecnu.oomall`。
 
 ## 快速启动
 
 Windows 开发环境的安装检查、PowerShell 启动命令和测试步骤见 [Windows 本地开发](docs/windows-development.md)。
 
-`tiny-oomall` 根工程是 Maven 聚合工程，不是 Spring Boot 应用，不能在根目录执行 `mvn spring-boot:run`。当前可独立运行的业务模块是 `customer` 和 `shop`。
+`tiny-oomall` 根工程是 Maven 聚合工程，请在具体业务模块启动 Spring Boot。`messaging` 是订单、商品和搜索共用的消息库，无需单独启动。
+
+### 实验 7～9
+
+- 顾客使用下单时的 `JSESSIONID` 调用 `PUT /api/orders/{id}/confirm-payment`，无需请求体。发货后仍用 `PUT /api/orders/{id}/confirm` 确认收货。
+- 订单和商品服务使用各自数据库的 `event_publish_record`。设置 `ROCKETMQ_NAME_SERVER`（默认 `localhost:9876`），确保应用也能连接 Broker 公布的地址。若 Broker 禁止自动建 Topic，需预建 `order-canceled-v1` 和 `product-changed-v1`。发送失败的记录会自动重试。
+- 商品服务按订单号归还库存。消费组分别为 `product-restore-v1`、`search-products-v1`，重试耗尽时记录 `Dead letter alert` 错误日志。修复原因后可从对应的 `%DLQ%<消费组>` 将原消息投回原 Topic，保留原 Tag 和事件 ID。
+- 搜索服务默认监听 8086，使用 `ELASTICSEARCH_URL`（默认 `http://localhost:9200`）和 `PRODUCT_SERVICE_BASE_URL`（默认 `http://localhost:8083`）。本地可用 `./scripts/run-local.ps1 -Module elasticsearch` 启动。管理员会话使用与店铺服务相同的 Redis，内部令牌 `INTERNAL_SERVICE_TOKEN` 需与商品服务一致。
+- 已有商品首次接入时，携带平台管理员的 `X-Session-Id` 调用 `POST /internal/products/rebuild`，再用 `GET /internal/products/rebuild/{taskId}` 查询进度。重建期间查询仍使用原索引。实验按单实例运行，任务状态保存在进程内，重启后可重新发起任务。
+- 匿名搜索示例为 `GET /products?name=编程&shopId=7&page=0&size=10`。本地也可直接访问 `/api/search/products`。下单时仍由订单服务重新读取商品快照并校验库存。
+
+启动 Docker 后运行 `mvn -pl prodorder,product,elasticsearch -am test`。若新版 Docker 拒绝 Testcontainers 的旧 API，可加 `"-Dapi.version=1.44"`。
+
+### 基础设施与本地服务
 
 先部署基础设施：
 
