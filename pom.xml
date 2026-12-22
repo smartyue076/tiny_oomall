@@ -20,6 +20,7 @@
     </properties>
     <modules>
         <module>core</module>
+        <module>messaging</module>
         <module>customer</module>
         <module>shop</module>
         <module>product</module>
