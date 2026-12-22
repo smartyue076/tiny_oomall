@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('customer', 'shop', 'product', 'prodorder')]
+    [ValidateSet('customer', 'shop', 'product', 'prodorder', 'elasticsearch')]
     [string]$Module = 'customer',
     [int]$MysqlPort = 3307,
     [int]$RedisPort = 6380,
@@ -23,7 +23,8 @@ if (-not $SkipBuild) {
 $jar = Join-Path $projectRoot "$Module/target/$Module-$($pom.project.version).jar"
 if (-not (Test-Path -LiteralPath $jar)) { throw "Missing JAR: $jar" }
 
-$requiredPorts = @($MysqlPort)
+$requiredPorts = @()
+if ($Module -ne 'elasticsearch') { $requiredPorts += $MysqlPort }
 if ($Module -in 'shop', 'product') { $requiredPorts += $RedisPort }
 foreach ($port in $requiredPorts) {
     $client = New-Object System.Net.Sockets.TcpClient
@@ -43,7 +44,9 @@ New-Item -ItemType Directory -Force -Path $runDirectory | Out-Null
 $runtimeJar = Join-Path $runDirectory "$Module-$PID.jar"
 Copy-Item -LiteralPath $jar -Destination $runtimeJar
 try {
-    $env:SPRING_DATASOURCE_URL = "jdbc:mysql://127.0.0.1:$MysqlPort/${Module}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false"
+    if ($Module -ne 'elasticsearch') {
+        $env:SPRING_DATASOURCE_URL = "jdbc:mysql://127.0.0.1:$MysqlPort/${Module}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false"
+    }
     $env:REDIS_HOST = '127.0.0.1'
     $env:REDIS_PORT = [string]$RedisPort
     Write-Host "Starting $Module. Press Ctrl+C to stop."
