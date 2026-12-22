@@ -220,6 +220,8 @@ class OrderIntegrationTest {
     void paymentDeliveryAndReceipt() throws Exception {
         String id = createOrder();
         String deliver = SHOP + id + "/deliver";
+        mvc.perform(put(ORDERS + id + "/confirm-payment").cookie(new Cookie("JSESSIONID", "bob")))
+                .andExpect(status().isNotFound());
         mvc.perform(put(deliver).header("X-Session-Id", "owner")).andExpect(status().isConflict());
         for (int i = 0; i < 2; i++) {
             mvc.perform(put(ORDERS + id + "/confirm-payment").cookie(customer))
