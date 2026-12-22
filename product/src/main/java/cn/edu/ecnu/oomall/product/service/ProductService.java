@@ -30,6 +30,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import cn.edu.ecnu.oomall.core.api.ApiResponse;
+import cn.edu.ecnu.oomall.messaging.ProductSnapshot;
 import cn.edu.ecnu.oomall.core.auth.Role;
 import cn.edu.ecnu.oomall.core.auth.UserToken;
 import cn.edu.ecnu.oomall.core.exception.BusinessException;
@@ -86,10 +87,16 @@ public class ProductService {
         this(products, null, redis, shopClient, new ObjectMapper());
     }
 
+    public List<ProductSnapshot> snapshots(long after, int limit) {
+        return products.snapshots(after, limit);
+    }
+
+    @Transactional
     public Product createProduct(Long merchantId, String name, String description, Long price, Integer stock) {
         ShopSnapshot shop = requireOperatingShop(merchantId);
         Product product = new Product(shop.shopId(), name.trim(), description.trim(), price, stock);
         products.insert(product);
+        products.recordChange(product.getId());
         return product;
     }
 
@@ -142,6 +149,7 @@ public class ProductService {
         return ownedProduct(merchantId, productId);
     }
 
+    @Transactional
     public Product reviseProduct(Long merchantId, Long productId, String name,
                                  String description, Long price, Integer stock) {
         Product product = ownedProduct(merchantId, productId);
@@ -154,7 +162,7 @@ public class ProductService {
         if (products.updateDetail(product) == 0) {
             throw invalidStatus();
         }
-        deleteProductDetailCache(productId);
+        recordChanges(List.of(productId));
         return product;
     }
 
@@ -166,6 +174,7 @@ public class ProductService {
         return new PageImpl<>(productsInPage, PageRequest.of(page, pageSize), total);
     }
 
+    @Transactional
     public Product reviewProduct(Long auditorId, Long productId, boolean approved, String reason) {
         Product product = findProduct(productId);
         try {
@@ -184,10 +193,11 @@ public class ProductService {
         if (products.updateReview(product) == 0) {
             throw invalidStatus();
         }
-        deleteProductDetailCache(productId);
+        recordChanges(List.of(productId));
         return product;
     }
 
+    @Transactional
     public Product putOnline(Long merchantId, Long productId) {
         requireOperatingShop(merchantId);
         Product product = ownedProduct(merchantId, productId);
@@ -195,12 +205,14 @@ public class ProductService {
         return product;
     }
 
+    @Transactional
     public Product putOfflineByMerchant(Long merchantId, Long productId) {
         Product product = ownedProduct(merchantId, productId);
         updateStatus(product, ProductStatus.ONLINE, ProductStatus.OFFLINE);
         return product;
     }
 
+    @Transactional
     public Product putOfflineByAdmin(Long productId) {
         Product product = findProduct(productId);
         updateStatus(product, ProductStatus.ONLINE, ProductStatus.OFFLINE);
@@ -283,7 +295,7 @@ public class ProductService {
         if (products.updateStatus(product.getId(), expected, target, product.getUpdatedAt()) == 0) {
             throw invalidStatus();
         }
-        deleteProductDetailCache(product.getId());
+        recordChanges(List.of(product.getId()));
     }
 
     @Transactional
@@ -316,7 +328,7 @@ public class ProductService {
             }
         }
 
-        evictAfterCommit(request.items());
+        recordChanges(request.items().stream().map(DeductItemRequest::productId).toList());
         return new DeductProductsResponse(request.operationId(), request.orderSn(), false);
     }
 
@@ -359,19 +371,21 @@ public class ProductService {
             }
         }
 
-        evictAfterCommit(items);
+        recordChanges(items.stream().map(DeductItemRequest::productId).toList());
         return new RestoreProductsResponse(request.operationId(), sourceOperation.getOrderSn(), false);
     }
 
-    private void evictAfterCommit(List<DeductItemRequest> items) {
+    private void recordChanges(List<Long> ids) {
+        ids.forEach(products::recordChange);
+        // 事务提交后再失效缓存，避免并发查询把旧库存重新写回 Redis。
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-            items.forEach(item -> deleteProductDetailCache(item.productId()));
+            ids.forEach(this::deleteProductDetailCache);
             return;
         }
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
-                items.forEach(item -> deleteProductDetailCache(item.productId()));
+                ids.forEach(ProductService.this::deleteProductDetailCache);
             }
         });
     }

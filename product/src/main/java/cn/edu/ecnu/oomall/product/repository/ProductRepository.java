@@ -7,9 +7,14 @@ import java.util.Optional;
 import org.apache.ibatis.annotations.Param;
 
 import cn.edu.ecnu.oomall.product.domain.Product;
+import cn.edu.ecnu.oomall.messaging.ProductSnapshot;
 import cn.edu.ecnu.oomall.product.domain.ProductStatus;
 
 public interface ProductRepository {
+    void recordChange(Long id);
+
+    List<ProductSnapshot> snapshots(@Param("after") long after, @Param("limit") int limit);
+
     int insert(Product product);
 
     Optional<Product> findById(Long id);

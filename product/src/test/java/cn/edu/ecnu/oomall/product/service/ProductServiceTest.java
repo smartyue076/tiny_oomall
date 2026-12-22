@@ -31,6 +31,7 @@ import cn.edu.ecnu.oomall.product.client.ShopClient;
 import cn.edu.ecnu.oomall.product.client.ShopSnapshot;
 import cn.edu.ecnu.oomall.core.exception.BusinessException;
 import cn.edu.ecnu.oomall.product.domain.Product;
+import cn.edu.ecnu.oomall.messaging.ProductSnapshot;
 import cn.edu.ecnu.oomall.product.domain.ProductStatus;
 import cn.edu.ecnu.oomall.product.domain.StockOperation;
 import cn.edu.ecnu.oomall.product.repository.StockOperationRepository;
@@ -226,6 +227,21 @@ class ProductServiceTest {
     }
 
     private static class InMemoryProductRepository implements ProductRepository {
+        private final List<Long> changes = new ArrayList<>();
+
+        @Override
+        public void recordChange(Long id) {
+            changes.add(id);
+        }
+
+        @Override
+        public List<ProductSnapshot> snapshots(long after, int limit) {
+            return savedProducts.stream().filter(p -> p.getId() > after).limit(limit)
+                    .map(p -> new ProductSnapshot(p.getId(), p.getShopId(),
+                            p.getName(), p.getPrice(), p.getStatus() == ProductStatus.ONLINE && p.getStock() > 0,
+                            changes.stream().filter(p.getId()::equals).count())).toList();
+        }
+
         private final List<Product> savedProducts = new ArrayList<>();
 
         @Override

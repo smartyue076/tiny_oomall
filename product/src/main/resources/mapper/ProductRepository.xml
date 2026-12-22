@@ -123,6 +123,23 @@
         </where>
     </select>
 
+    <select id="snapshots" resultType="cn.edu.ecnu.oomall.messaging.ProductSnapshot">
+        SELECT id, shop_id, name, price, (status = 'ONLINE' AND stock > 0), aggregate_version
+        FROM goods_product WHERE id > #{after} ORDER BY id LIMIT #{limit}
+    </select>
+
+    <!-- 读取本事务刚写入的库存和版本，避免使用更新前的商品快照。 -->
+    <insert id="recordChange">
+        INSERT INTO event_publish_record (event_id, payload)
+        SELECT CONCAT('product-', id, '-', aggregate_version), JSON_OBJECT(
+            'eventId', CONCAT('product-', id, '-', aggregate_version),
+            'version', 1, 'occurredAt', DATE_FORMAT(UTC_TIMESTAMP(6), '%Y-%m-%dT%H:%i:%s.%fZ'),
+            'product', JSON_OBJECT('productId', id, 'shopId', shop_id, 'name', name, 'price', price,
+                'purchasable', CAST(IF(status = 'ONLINE' AND stock > 0, 'true', 'false') AS JSON),
+                'aggregateVersion', aggregate_version))
+        FROM goods_product WHERE id = #{id}
+    </insert>
+
     <update id="updateDetail">
         UPDATE goods_product
         SET name = #{name},
@@ -133,6 +150,7 @@
             reject_reason = #{rejectReason},
             auditor_id = #{auditorId},
             audit_time = #{auditTime},
+            aggregate_version = aggregate_version + 1,
             gmt_modified = #{updatedAt}
         WHERE id = #{id}
           AND shop_id = #{shopId}
@@ -145,6 +163,7 @@
             reject_reason = #{rejectReason},
             auditor_id = #{auditorId},
             audit_time = #{auditTime},
+            aggregate_version = aggregate_version + 1,
             gmt_modified = #{updatedAt}
         WHERE id = #{id}
           AND status = 'DRAFT'
@@ -153,6 +172,7 @@
     <update id="updateStatus">
         UPDATE goods_product
         SET status = #{status},
+            aggregate_version = aggregate_version + 1,
             gmt_modified = #{updatedAt}
         WHERE id = #{id}
           AND status = #{expectedStatus}
@@ -161,6 +181,7 @@
     <update id="deductStock">
         UPDATE goods_product
         SET stock = stock - #{quantity},
+            aggregate_version = aggregate_version + 1,
             gmt_modified = #{updatedAt}
         WHERE id = #{productId}
           AND status = 'ONLINE'
@@ -170,6 +191,7 @@
     <update id="restoreStock">
         UPDATE goods_product
         SET stock = stock + #{quantity},
+            aggregate_version = aggregate_version + 1,
             gmt_modified = #{updatedAt}
         WHERE id = #{productId}
     </update>

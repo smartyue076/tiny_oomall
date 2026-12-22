@@ -9,6 +9,9 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import cn.edu.ecnu.oomall.messaging.ProductChangedV1;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -22,11 +25,13 @@ import cn.edu.ecnu.oomall.product.domain.ProductStatus;
 
 import cn.edu.ecnu.oomall.core.exception.BusinessException;
 import cn.edu.ecnu.oomall.product.service.ProductService;
+import cn.edu.ecnu.oomall.product.service.OrderCanceledConsumer;
+import cn.edu.ecnu.oomall.messaging.OrderCanceledV1;
 import cn.edu.ecnu.oomall.product.web.DeductItemRequest;
 import cn.edu.ecnu.oomall.product.web.DeductProductsRequest;
 import cn.edu.ecnu.oomall.product.web.RestoreProductsRequest;
 
-@SpringBootTest(classes = ProductApplication.class)
+@SpringBootTest(classes = ProductApplication.class, properties = "rocketmq.initial-delay=3600000")
 @Testcontainers
 class ProductRepositoryIntegrationTest {
 
@@ -51,6 +56,35 @@ class ProductRepositoryIntegrationTest {
 
     @Autowired
     private StockOperationRepository operations;
+
+    @Autowired
+    private OrderCanceledConsumer consumer;
+
+    @Autowired JdbcTemplate jdbc;
+    @Autowired ObjectMapper mapper;
+
+    @Test
+    void failedConsumptionCanRetryAndDuplicateDoesNotRestoreTwice() throws Exception {
+        Product book = new Product(7L, "book", "description", 120L, 1);
+        products.insert(book);
+        products.updateStatus(book.getId(), ProductStatus.DRAFT, ProductStatus.ONLINE, Instant.now());
+        OrderCanceledV1 event = new OrderCanceledV1("cancel-42", 1, Instant.now(), "42");
+        assertThatThrownBy(() -> consumer.consume(event)).isInstanceOf(BusinessException.class);
+        service.deductProducts(new DeductProductsRequest("42", "42", List.of(new DeductItemRequest(book.getId(), 1))));
+        assertThat(service.snapshots(book.getId() - 1, 1).get(0).purchasable()).isFalse();
+        consumer.consume(event);
+        consumer.consume(event);
+        assertThat(products.findById(book.getId()).orElseThrow().getStock()).isEqualTo(1);
+        var snapshot = service.snapshots(book.getId() - 1, 1).get(0);
+        assertThat(snapshot.aggregateVersion()).isEqualTo(4);
+        assertThat(snapshot.purchasable()).isTrue();
+        String eventId = "product-" + book.getId() + "-4";
+        String json = jdbc.queryForObject("SELECT payload FROM event_publish_record WHERE event_id = ?",
+                String.class, eventId);
+        ProductChangedV1 change = mapper.readValue(json, ProductChangedV1.class);
+        assertThat(change.eventId()).isEqualTo(eventId);
+        assertThat(change.product()).isEqualTo(snapshot);
+    }
 
     @Test
     void failedBatchRollsBackAndRestorationIsIdempotent() {
