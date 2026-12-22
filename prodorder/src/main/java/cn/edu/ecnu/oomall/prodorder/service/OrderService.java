@@ -221,7 +221,7 @@ public class OrderService {
     }
 
     private boolean changeStatus(Order order, OrderStatus next) {
-        return transaction.execute(status -> {
+        Boolean changed = transaction.execute(status -> {
             // SQL 同时匹配订单 ID 和原状态，付款和取消并发时只有一个更新能成功。
             if (orders.change(order.id(), order.status(), next) == 0) {
                 return false;
@@ -232,6 +232,7 @@ public class OrderService {
             }
             return true;
         });
+        return Boolean.TRUE.equals(changed);
     }
 
     @Scheduled(fixedDelay = 60000)
