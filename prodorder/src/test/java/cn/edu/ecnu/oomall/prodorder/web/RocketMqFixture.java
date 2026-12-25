@@ -23,6 +23,7 @@ import com.github.dockerjava.api.model.Ports;
 
 import cn.edu.ecnu.oomall.messaging.EventConsumer;
 import cn.edu.ecnu.oomall.messaging.OrderCanceledV1;
+import cn.edu.ecnu.oomall.messaging.OrderTimeoutV1;
 import cn.edu.ecnu.oomall.messaging.OutboxPublisher;
 
 class RocketMqFixture {
@@ -37,6 +38,7 @@ class RocketMqFixture {
         String command = """
                 echo 'brokerIP1=127.0.0.1
                 listenPort=%d
+                timerWheelEnable=true
                 autoCreateTopicEnable=true' > /tmp/broker.conf
                 sh mqnamesrv &
                 sh mqbroker -n 127.0.0.1:9876 -c /tmp/broker.conf
@@ -65,6 +67,14 @@ class RocketMqFixture {
                 }
             };
             ReflectionTestUtils.setField(consumer, "address", address);
+            var timed = new ConcurrentLinkedQueue<OrderTimeoutV1>();
+            var timeoutConsumer = new EventConsumer<>(OrderTimeoutV1.TOPIC, "test-timeout", OrderTimeoutV1.class, mapper) {
+                @Override
+                public void consume(OrderTimeoutV1 event) {
+                    timed.add(event);
+                }
+            };
+            ReflectionTestUtils.setField(timeoutConsumer, "address", address);
             DefaultMQProducer producer = new DefaultMQProducer("test-cancel");
             producer.setNamesrvAddr(address);
             producer.setVipChannelEnabled(false);
@@ -72,20 +82,30 @@ class RocketMqFixture {
                 // Broker 尚未启动，发送失败后取消事件仍应留在 Outbox。
                 publisher.publish();
                 String pending = "SELECT COUNT(*) FROM event_publish_record WHERE published_at IS NULL";
-                assertThat(jdbc.queryForObject(pending, Integer.class)).isEqualTo(1);
+                assertThat(jdbc.queryForObject(pending, Integer.class)).isEqualTo(2);
                 mq.start();
                 producer.start();
                 byte[] body = mapper.writeValueAsBytes(new OrderCanceledV1("other", 1, Instant.now(), "other"));
                 producer.send(new Message(OrderCanceledV1.TOPIC, "Other", body));
+                timeoutConsumer.subscribe();
+                jdbc.update("UPDATE event_publish_record SET deliver_at = NOW(6) + INTERVAL 15 SECOND, retry_at = NOW(6) WHERE deliver_at IS NOT NULL");
+                long deadline = jdbc.queryForObject("SELECT CEIL(UNIX_TIMESTAMP(deliver_at)*1000) FROM event_publish_record WHERE deliver_at IS NOT NULL", Long.class);
+                publisher.publish();
+                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM event_publish_record WHERE deliver_at IS NOT NULL AND published_at IS NOT NULL", Integer.class)).isOne();
+                assertThat(System.currentTimeMillis()).isLessThan(deadline);
                 await().atMost(Duration.ofSeconds(60)).until(() -> {
                     publisher.publish();
                     return jdbc.queryForObject(pending, Integer.class) == 0;
                 });
                 consumer.subscribe();
+                await().atMost(Duration.ofSeconds(60)).until(() -> !timed.isEmpty());
+                assertThat(System.currentTimeMillis()).isGreaterThanOrEqualTo(deadline);
+                assertThat(timed.peek().orderSn()).isEqualTo(orderSn);
                 await().atMost(Duration.ofSeconds(90)).until(() -> !delivered.isEmpty());
                 assertThat(delivered).containsExactly(orderSn);
                 assertThat(attempts.get()).isEqualTo(2);
             } finally {
+                timeoutConsumer.shutdown();
                 consumer.shutdown();
                 publisher.shutdown();
                 producer.shutdown();

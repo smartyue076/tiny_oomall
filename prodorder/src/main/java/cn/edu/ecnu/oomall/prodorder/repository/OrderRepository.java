@@ -27,7 +27,11 @@ public interface OrderRepository {
 
     int change(Long id, OrderStatus previous, OrderStatus next);
 
-    List<Long> expired();
+    void recordTimeout(String orderSn);
+
+    int cancelIfExpired(String orderSn);
+
+    boolean isPending(String orderSn);
 
     void recordCancellation(String orderSn);
 

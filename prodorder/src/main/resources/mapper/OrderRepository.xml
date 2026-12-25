@@ -62,8 +62,23 @@
         <if test="next.name() == 'PAID'">AND payment_deadline > CURRENT_TIMESTAMP(6)</if>
     </update>
 
-    <select id="expired" resultType="long">
-        SELECT id FROM order_order WHERE status = 'PENDING_PAYMENT' AND payment_deadline &lt;= CURRENT_TIMESTAMP(6)
+    <insert id="recordTimeout">
+        INSERT INTO event_publish_record (event_id, payload, deliver_at)
+        SELECT CONCAT('timeout-', order_sn), JSON_OBJECT(
+            'eventId', CONCAT('timeout-', order_sn), 'version', 1,
+            'occurredAt', DATE_FORMAT(UTC_TIMESTAMP(6), '%Y-%m-%dT%H:%i:%s.%fZ'),
+            'orderSn', order_sn), payment_deadline
+        FROM order_order WHERE order_sn = #{orderSn}
+    </insert>
+
+    <update id="cancelIfExpired">
+        UPDATE order_order SET status = 'CANCELED'
+        WHERE order_sn = #{orderSn} AND status = 'PENDING_PAYMENT'
+          AND payment_deadline &lt;= CURRENT_TIMESTAMP(6)
+    </update>
+
+    <select id="isPending" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM order_order WHERE order_sn = #{orderSn} AND status = 'PENDING_PAYMENT')
     </select>
 
     <insert id="recordCancellation">

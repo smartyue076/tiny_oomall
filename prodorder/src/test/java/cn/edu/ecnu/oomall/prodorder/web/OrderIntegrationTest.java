@@ -33,7 +33,9 @@ import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import cn.edu.ecnu.oomall.messaging.OrderTimeoutV1;
 import cn.edu.ecnu.oomall.prodorder.service.OrderService;
+import cn.edu.ecnu.oomall.prodorder.service.OrderTimeoutConsumer;
 
 @SpringBootTest(properties = {"internal.service-token=test-token", "rocketmq.initial-delay=3600000"})
 @AutoConfigureMockMvc
@@ -58,6 +60,8 @@ class OrderIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
     @Autowired OrderService service;
+    @Autowired OrderTimeoutConsumer timeouts;
+    @Autowired ObjectMapper mapper;
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) throws IOException {
@@ -169,7 +173,16 @@ class OrderIntegrationTest {
     private void checkRows(int orders, int events) {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_order", Integer.class)).isEqualTo(orders);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_item", Integer.class)).isEqualTo(2 * orders);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM event_publish_record", Integer.class)).isEqualTo(events);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM event_publish_record WHERE deliver_at IS NULL",
+                Integer.class)).isEqualTo(events);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM event_publish_record WHERE deliver_at IS NOT NULL",
+                Integer.class)).isEqualTo(orders);
+    }
+
+    private OrderTimeoutV1 timeout() throws IOException {
+        String body = jdbc.queryForObject("SELECT payload FROM event_publish_record WHERE deliver_at IS NOT NULL",
+                String.class);
+        return mapper.readValue(body, OrderTimeoutV1.class);
     }
 
     @Test
@@ -227,6 +240,7 @@ class OrderIntegrationTest {
             mvc.perform(put(ORDERS + id + "/confirm-payment").cookie(customer))
                     .andExpect(jsonPath("$.data.status").value("PAID"));
         }
+        timeouts.consume(timeout());
         mvc.perform(put(ORDERS + id + "/cancel").cookie(customer)).andExpect(status().isConflict());
         mvc.perform(put(deliver).header("X-Session-Id", "other")).andExpect(status().isForbidden());
         mvc.perform(put(deliver).header("X-Session-Id", "owner")).andExpect(jsonPath("$.data.shippedAt").isNotEmpty());
@@ -245,7 +259,8 @@ class OrderIntegrationTest {
         mvc.perform(put(path).cookie(customer)).andExpect(jsonPath("$.data.status").value("CANCELED"));
         mvc.perform(put(path).cookie(customer)).andExpect(status().isConflict());
         checkRows(1, 1);
-        assertThat(jdbc.queryForObject("SELECT payload->>'$.orderSn' FROM event_publish_record", String.class))
+        timeouts.consume(timeout());
+        assertThat(jdbc.queryForObject("SELECT payload->>'$.orderSn' FROM event_publish_record WHERE deliver_at IS NULL", String.class))
                 .isEqualTo(deductions.iterator().next());
     }
 
@@ -258,12 +273,17 @@ class OrderIntegrationTest {
     @Test
     void onlyExpiredPendingOrdersAreCanceled() throws Exception {
         String id = createOrder();
-        service.cancelExpired();
+        var event = timeout();
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM event_publish_record e JOIN order_order o
+                ON e.event_id = CONCAT('timeout-', o.order_sn) AND e.deliver_at = o.payment_deadline
+                """, Integer.class)).isOne();
+        assertThatThrownBy(() -> timeouts.consume(event)).isInstanceOf(IllegalStateException.class);
         checkRows(1, 0);
         jdbc.update("UPDATE order_order SET payment_deadline = NOW() - INTERVAL 1 MINUTE");
         mvc.perform(put(ORDERS + id + "/confirm-payment").cookie(customer)).andExpect(status().isConflict());
-        service.cancelExpired();
-        service.cancelExpired();
+        timeouts.consume(event);
+        timeouts.consume(event);
         mvc.perform(put(ORDERS + id + "/cancel").cookie(customer)).andExpect(status().isConflict());
         checkRows(1, 1);
     }

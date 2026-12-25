@@ -135,6 +135,7 @@ public class OrderService {
             return transaction.execute(status -> {
                 // 先插入订单，利用 (customer_id, request_id) 唯一约束拦住并发重试。
                 orders.insert(order);
+                orders.recordTimeout(sn);
                 // 回查数据库生成的订单 ID，供订单项关联。
                 Order saved = orders.findByRequest(customerId, requestId).orElseThrow();
                 products.deduct(token, new ProductClient.Deduction(sn, sn, stock));
@@ -235,14 +236,15 @@ public class OrderService {
         return Boolean.TRUE.equals(changed);
     }
 
-    @Scheduled(fixedDelay = 60000)
-    public void cancelExpired() {
-        for (Long id : orders.expired()) {
-            Order order = owned(id, null, null);
-            if (order.status() == OrderStatus.PENDING_PAYMENT) {
-                changeStatus(order, OrderStatus.CANCELED);
+    public void cancelExpired(String orderSn) {
+        transaction.executeWithoutResult(status -> {
+            if (orders.cancelIfExpired(orderSn) == 1) {
+                orders.recordCancellation(orderSn);
+            } else if (orders.isPending(orderSn)) {
+                // Broker 和数据库时钟可能有偏差，提前到达时让 MQ 重试。
+                throw new IllegalStateException("payment deadline has not passed");
             }
-        }
+        });
     }
 
     public record OrderDetail(@JsonUnwrapped Order order, List<OrderItem> items) { }
