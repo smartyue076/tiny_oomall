@@ -614,6 +614,7 @@ event_id, event_type, aggregate_id, consume_time
 
 | Topic | Producer | Consumer | 作用 |
 | --- | --- | --- | --- |
+| order-timeout-v1 | prodorder | prodorder | 到期检查并取消待支付订单 |
 | order-canceled-v1 | prodorder | product | 归还库存 |
 | product-changed-v1 | product | elasticsearch | 更新搜索投影 |
 

@@ -962,7 +962,7 @@ sequenceDiagram
 - Repository：订单号唯一、订单与订单项同事务提交、金额为各项 `price × quantity` 之和；
 - Contract：Customer/Product 正常、库存不足、超时、部分扣减；
 - API：重复 `requestId` 返回同一业务结果，不创建第二张订单；
-- 定时任务：未过期不取消，过期只取消 `PENDING_PAYMENT`；
+- RocketMQ 延迟消息：未过期不取消，过期只取消 `PENDING_PAYMENT`，重复投递只产生一次取消事件；
 - 补偿：第二件扣减失败时，第一件最终恢复；重复补偿不重复增加。
 
 OOMALL 的 [`OrderService`](../../oomall/prodorder/src/main/java/cn/edu/xmu/oomall/order/service/OrderService.java) 与 [`OrderListener`](../../oomall/prodorder/src/main/java/cn/edu/xmu/oomall/order/service/OrderListener.java) 中有注释掉的保存调用和未实现的事务回查，不能作为完成实现照抄；它们只用于识别订单对象、消息监听器接口和服务边界。
@@ -989,6 +989,7 @@ OOMALL 的 [`OrderService`](../../oomall/prodorder/src/main/java/cn/edu/xmu/ooma
 
 | Topic/Tag | 生产者 | 消费者 | 结果 |
 | --- | --- | --- | --- |
+| `order-timeout-v1 / OrderTimeoutV1` | prodorder | prodorder | 到达支付截止时间后检查并取消待支付订单 |
 | `order-canceled-v1 / OrderCanceledV1` | prodorder | product | 幂等归还库存 |
 | `product-changed-v1 / ProductChangedV1` | product | elasticsearch | 更新或删除搜索投影 |
 

@@ -13,7 +13,8 @@ Windows 开发环境的安装检查、PowerShell 启动命令和测试步骤见 
 ### 实验 7～9
 
 - 顾客使用下单时的 `JSESSIONID` 调用 `PUT /api/orders/{id}/confirm-payment`，无需请求体。发货后仍用 `PUT /api/orders/{id}/confirm` 确认收货。
-- 订单和商品服务使用各自数据库的 `event_publish_record`。设置 `ROCKETMQ_NAME_SERVER`（默认 `localhost:9876`），确保应用也能连接 Broker 公布的地址。若 Broker 禁止自动建 Topic，需预建 `order-canceled-v1` 和 `product-changed-v1`。发送失败的记录会自动重试。
+- 订单和商品服务使用各自数据库的 `event_publish_record`。设置 `ROCKETMQ_NAME_SERVER`（默认 `localhost:9876`），确保应用也能连接 Broker 公布的地址。若 Broker 禁止自动建 Topic，需预建 `order-timeout-v1`、`order-canceled-v1` 和 `product-changed-v1`。发送失败的记录会自动重试。
+- 订单超时仅由 RocketMQ 定时消息触发。Broker 需开启 `timerWheelEnable=true`，并支持至少 30 分钟的定时投递。订单库 V4 迁移为已有待支付订单补录消息。请监控 `prodorder-timeout-v1` 消费组的积压和死信，重试耗尽后需要排障并重投，订单服务不会定时扫描超时订单。
 - 商品服务按订单号归还库存。消费组分别为 `product-restore-v1`、`search-products-v1`，重试耗尽时记录 `Dead letter alert` 错误日志。修复原因后可从对应的 `%DLQ%<消费组>` 将原消息投回原 Topic，保留原 Tag 和事件 ID。
 - 搜索服务默认监听 8086，使用 `ELASTICSEARCH_URL`（默认 `http://localhost:9200`）和 `PRODUCT_SERVICE_BASE_URL`（默认 `http://localhost:8083`）。本地可用 `./scripts/run-local.ps1 -Module elasticsearch` 启动。管理员会话使用与店铺服务相同的 Redis，内部令牌 `INTERNAL_SERVICE_TOKEN` 需与商品服务一致。
 - 已有商品首次接入时，携带平台管理员的 `X-Session-Id` 调用 `POST /internal/products/rebuild`，再用 `GET /internal/products/rebuild/{taskId}` 查询进度。重建期间查询仍使用原索引。实验按单实例运行，任务状态保存在进程内，重启后可重新发起任务。
