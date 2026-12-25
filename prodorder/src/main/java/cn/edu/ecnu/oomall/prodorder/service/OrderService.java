@@ -96,7 +96,13 @@ public class OrderService {
         if (selected.isEmpty() || selected.size() != ids.size()) {
             throw new BusinessException("CART_INVALID", HttpStatus.BAD_REQUEST, "invalid cart selection");
         }
+
+        // 查询收货地址
+        // 为什么不只保存 addressId？
+        // 因为用户以后可能修改甚至删除自己的收货地址。
+        // 如果订单只关联地址 ID，历史订单的收货信息就可能随着用户地址变化而变化。
         CustomerClient.Address address = customers.address(customerId, addressId).data();
+
         // 按商品 ID 关联购物车数量和最新商品快照
         Map<Long, Product> snapshots = new HashMap<>();
         for (Product product : products.snapshots(token, selected.stream().map(Selection::productId).toList()).data()) {
