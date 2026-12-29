@@ -22,6 +22,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 
+import cn.edu.ecnu.oomall.core.api.StockOperationIds;
 import cn.edu.ecnu.oomall.core.exception.BusinessException;
 import cn.edu.ecnu.oomall.prodorder.client.CustomerClient;
 import cn.edu.ecnu.oomall.prodorder.client.CustomerClient.Selection;
@@ -164,8 +165,9 @@ public class OrderService {
                 orders.insertItems(savedOrder.id(), orderItems);
                 orders.recordTimeout(orderSn);
 
+                String deductionId = StockOperationIds.deduction(orderSn);
                 // 让 FeignException 传出回调，先回滚本地事务，再由外层判断是否需要归还库存。
-                products.deduct(token, new ProductClient.Deduction(orderSn, orderSn, stockItems));
+                products.deduct(token, new ProductClient.Deduction(deductionId, orderSn, stockItems));
                 // 此时商品服务已确认扣减成功。回调返回后，TransactionTemplate 才会提交订单事务。
                 stockDeducted.set(true);
                 return new OrderDetail(savedOrder, orderItems);
@@ -200,18 +202,21 @@ public class OrderService {
         return new OrderDetail(order.atCreation(), orders.items(order.id()));
     }
 
-    private void compensate(String sn) {
+    private void compensate(String orderSn) {
         try {
-            restore(sn);
+            restore(orderSn);
         } catch (RuntimeException exception) {
-            log.error("Cannot restore stock for order {}", sn, exception);
-            orders.recordRetry(sn);
+            log.error("Cannot restore stock for order {}", orderSn, exception);
+            // 【归还失败】例如商品服务暂时不可用，或原扣减尚未提交，查询不到扣减记录。
+            // 【处理】下单已回滚，保存订单号供后续对账，归还时沿用同一操作编号。
+            orders.recordRetry(orderSn);
         }
     }
 
-    private void restore(String sn) {
-        // 原扣减操作 ID 为订单号。每次重试沿用同一个归还操作 ID，避免重复增加库存。
-        products.restore(token, new ProductClient.Restoration("restore-" + sn, sn));
+    private void restore(String orderSn) {
+        String restorationId = StockOperationIds.restoration(orderSn);
+        String deductionId = StockOperationIds.deduction(orderSn);
+        products.restore(token, new ProductClient.Restoration(restorationId, deductionId));
     }
 
     private boolean restorePending(String sn) {

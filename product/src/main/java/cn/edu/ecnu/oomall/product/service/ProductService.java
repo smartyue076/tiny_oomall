@@ -30,6 +30,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import cn.edu.ecnu.oomall.core.api.ApiResponse;
+import cn.edu.ecnu.oomall.core.api.StockOperationIds;
 import cn.edu.ecnu.oomall.messaging.ProductSnapshot;
 import cn.edu.ecnu.oomall.core.auth.Role;
 import cn.edu.ecnu.oomall.core.auth.UserToken;
@@ -340,7 +341,8 @@ public class ProductService {
             return replayRestore(request, existing.get());
         }
 
-        Optional<StockOperation> optionalSourceOperation = stocks.findByOperationId(request.sourceOperationId());
+        Optional<StockOperation> optionalSourceOperation = stocks.findByOperationId(request.sourceOperationId())
+                .or(() -> findLegacyDeduction(request));
         if (optionalSourceOperation.isEmpty()) {
             throw new BusinessException(
                     "STOCK_OPERATION_NOT_FOUND", HttpStatus.NOT_FOUND, "source operation id not found");
@@ -355,7 +357,7 @@ public class ProductService {
         String itemsJson = sourceOperation.getItems();
         StockOperation operation = new StockOperation(
                 request.operationId(), sourceOperation.getOrderSn(), StockOperationType.RESTORE,
-                request.sourceOperationId(), itemsJson);
+                sourceOperation.getOperationId(), itemsJson);
         Optional<StockOperation> concurrent = insertStockOperation(operation);
         if (concurrent.isPresent()) {
             return replayRestore(request, concurrent.get());
@@ -411,9 +413,20 @@ public class ProductService {
         return new DeductProductsResponse(saved.getOperationId(), saved.getOrderSn(), true);
     }
 
+    // 旧订单直接用订单号作为扣减编号。仅对匹配同一订单的归还请求兼容旧记录。
+    private Optional<StockOperation> findLegacyDeduction(RestoreProductsRequest request) {
+        return StockOperationIds.orderSnFromRestoration(request.operationId())
+                .filter(orderSn -> StockOperationIds.deduction(orderSn).equals(request.sourceOperationId()))
+                .flatMap(stocks::findByOperationId)
+                .filter(source -> source.getOperationId().equals(source.getOrderSn()));
+    }
+
     private RestoreProductsResponse replayRestore(RestoreProductsRequest request, StockOperation saved) {
+        boolean legacyReplay = saved.getOrderSn().equals(saved.getSourceOperationId())
+                && StockOperationIds.restoration(saved.getOrderSn()).equals(request.operationId())
+                && StockOperationIds.deduction(saved.getOrderSn()).equals(request.sourceOperationId());
         if (saved.getOperationType() != StockOperationType.RESTORE
-                || !request.sourceOperationId().equals(saved.getSourceOperationId())) {
+                || (!request.sourceOperationId().equals(saved.getSourceOperationId()) && !legacyReplay)) {
             throw stockOperationConflict();
         }
         return new RestoreProductsResponse(saved.getOperationId(), saved.getOrderSn(), true);

@@ -8,6 +8,8 @@ import java.time.Instant;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -58,17 +60,20 @@ class ProductRepositoryIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper mapper;
 
-    @Test
-    void failedRestoreCanRetryAndDuplicateDoesNotRestoreTwice() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"42, deduct-42", "43, 43"})
+    void failedRestoreCanRetryAndDuplicateDoesNotRestoreTwice(String orderSn, String deductionId) throws Exception {
         Product book = new Product(7L, "book", "description", 120L, 1);
         products.insert(book);
         products.updateStatus(book.getId(), ProductStatus.DRAFT, ProductStatus.ONLINE, Instant.now());
-        RestoreProductsRequest restore = new RestoreProductsRequest("restore-42", "42");
+        RestoreProductsRequest restore = new RestoreProductsRequest("restore-" + orderSn, "deduct-" + orderSn);
         assertThatThrownBy(() -> service.restoreProducts(restore)).isInstanceOf(BusinessException.class);
-        service.deductProducts(new DeductProductsRequest("42", "42", List.of(new DeductItemRequest(book.getId(), 1))));
+        service.deductProducts(new DeductProductsRequest(deductionId, orderSn, List.of(new DeductItemRequest(book.getId(), 1))));
         assertThat(service.snapshots(book.getId() - 1, 1).get(0).purchasable()).isFalse();
         service.restoreProducts(restore);
-        service.restoreProducts(restore);
+        assertThat(service.restoreProducts(restore).alreadyProcessed()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT source_operation_id FROM stock_operation_record WHERE operation_id = ?",
+                String.class, restore.operationId())).isEqualTo(deductionId);
         assertThat(products.findById(book.getId()).orElseThrow().getStock()).isEqualTo(1);
         var snapshot = service.snapshots(book.getId() - 1, 1).get(0);
         assertThat(snapshot.aggregateVersion()).isEqualTo(4);

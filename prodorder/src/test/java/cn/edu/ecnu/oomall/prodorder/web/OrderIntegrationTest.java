@@ -8,7 +8,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -52,7 +52,7 @@ class OrderIntegrationTest {
     private static final String BODY = """
             {"cartItemIds":[1,2],"addressId":3,"requestId":"first","message":"hello"}
             """;
-    private static final Set<String> deductions = ConcurrentHashMap.newKeySet();
+    private static final Map<String, String> deductions = new ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentLinkedQueue<String> restorations = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private static HttpServer server;
     private static volatile int secondShop;
@@ -112,7 +112,13 @@ class OrderIntegrationTest {
                     exchange.sendResponseHeaders(409, -1);
                     return;
                 }
-                deductions.add(body.path("operationId").asText());
+                String orderSn = body.path("orderSn").asText();
+                String operationId = body.path("operationId").asText();
+                if (!operationId.equals("deduct-" + orderSn)) {
+                    exchange.sendResponseHeaders(400, -1);
+                    return;
+                }
+                deductions.put(operationId, orderSn);
                 if (delayDeduction) {
                     try {
                         Thread.sleep(3500);
@@ -121,7 +127,7 @@ class OrderIntegrationTest {
                     }
                 }
                 data = "{}";
-            } else if (path.endsWith("/products/restore") && deductions.contains(body.path("sourceOperationId").asText())) {
+            } else if (path.endsWith("/products/restore") && deductions.containsKey(body.path("sourceOperationId").asText())) {
                 if (failRestore) {
                     exchange.sendResponseHeaders(503, -1);
                     return;
@@ -221,7 +227,7 @@ class OrderIntegrationTest {
         mvc.perform(create(BODY)).andExpect(status().isServiceUnavailable());
         checkRows(0, 0);
         assertThat(deductions).hasSize(1);
-        assertThat(restorations).containsExactly("restore-" + deductions.iterator().next());
+        assertThat(restorations).containsExactly("restore-" + deductions.values().iterator().next());
     }
 
     @Test
@@ -273,7 +279,7 @@ class OrderIntegrationTest {
         mvc.perform(put(path).cookie(customer)).andExpect(status().isConflict());
         checkRows(1, 1);
         timeouts.consume(timeout());
-        assertThat(restorations).containsExactly("restore-" + deductions.iterator().next());
+        assertThat(restorations).containsExactly("restore-" + deductions.values().iterator().next());
     }
 
     @Test
@@ -305,13 +311,13 @@ class OrderIntegrationTest {
         mvc.perform(put(path + "/cancel").cookie(customer)).andExpect(status().isOk());
         mvc.perform(get(path).cookie(customer)).andExpect(jsonPath("$.data.stockRestorePending").value(false));
         mvc.perform(put(path + "/cancel").cookie(customer)).andExpect(status().isConflict());
-        assertThat(restorations).containsExactly("restore-" + deductions.iterator().next());
+        assertThat(restorations).containsExactly("restore-" + deductions.values().iterator().next());
     }
 
     @Test
     void outboxSurvivesBrokerOutageAndRoutesByTag() throws Exception {
         mvc.perform(put(ORDERS + createOrder() + "/cancel").cookie(customer)).andExpect(status().isOk());
-        RocketMqFixture.verifyRecovery(jdbc, deductions.iterator().next());
+        RocketMqFixture.verifyRecovery(jdbc, deductions.values().iterator().next());
     }
 
     @Test
@@ -401,6 +407,6 @@ class OrderIntegrationTest {
         assertThat(deductions).hasSize(1);
         assertThat(restorations).isEmpty();
         assertThat(jdbc.queryForObject("SELECT order_sn FROM order_restore_retry", String.class))
-                .isEqualTo(deductions.iterator().next());
+                .isEqualTo(deductions.values().iterator().next());
     }
 }
