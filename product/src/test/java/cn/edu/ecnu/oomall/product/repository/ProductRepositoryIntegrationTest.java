@@ -25,8 +25,6 @@ import cn.edu.ecnu.oomall.product.domain.ProductStatus;
 
 import cn.edu.ecnu.oomall.core.exception.BusinessException;
 import cn.edu.ecnu.oomall.product.service.ProductService;
-import cn.edu.ecnu.oomall.product.service.OrderCanceledConsumer;
-import cn.edu.ecnu.oomall.messaging.OrderCanceledV1;
 import cn.edu.ecnu.oomall.product.web.DeductItemRequest;
 import cn.edu.ecnu.oomall.product.web.DeductProductsRequest;
 import cn.edu.ecnu.oomall.product.web.RestoreProductsRequest;
@@ -57,23 +55,20 @@ class ProductRepositoryIntegrationTest {
     @Autowired
     private StockOperationRepository operations;
 
-    @Autowired
-    private OrderCanceledConsumer consumer;
-
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper mapper;
 
     @Test
-    void failedConsumptionCanRetryAndDuplicateDoesNotRestoreTwice() throws Exception {
+    void failedRestoreCanRetryAndDuplicateDoesNotRestoreTwice() throws Exception {
         Product book = new Product(7L, "book", "description", 120L, 1);
         products.insert(book);
         products.updateStatus(book.getId(), ProductStatus.DRAFT, ProductStatus.ONLINE, Instant.now());
-        OrderCanceledV1 event = new OrderCanceledV1("cancel-42", 1, Instant.now(), "42");
-        assertThatThrownBy(() -> consumer.consume(event)).isInstanceOf(BusinessException.class);
+        RestoreProductsRequest restore = new RestoreProductsRequest("restore-42", "42");
+        assertThatThrownBy(() -> service.restoreProducts(restore)).isInstanceOf(BusinessException.class);
         service.deductProducts(new DeductProductsRequest("42", "42", List.of(new DeductItemRequest(book.getId(), 1))));
         assertThat(service.snapshots(book.getId() - 1, 1).get(0).purchasable()).isFalse();
-        consumer.consume(event);
-        consumer.consume(event);
+        service.restoreProducts(restore);
+        service.restoreProducts(restore);
         assertThat(products.findById(book.getId()).orElseThrow().getStock()).isEqualTo(1);
         var snapshot = service.snapshots(book.getId() - 1, 1).get(0);
         assertThat(snapshot.aggregateVersion()).isEqualTo(4);

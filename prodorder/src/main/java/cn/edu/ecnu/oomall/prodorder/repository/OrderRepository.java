@@ -33,11 +33,9 @@ public interface OrderRepository {
 
     boolean isPending(String orderSn);
 
-    void recordCancellation(String orderSn);
-
     void recordRetry(String orderSn);
 
-    List<String> retries();
+    boolean restorePending(String orderSn);
 
     void removeRetry(String orderSn);
 

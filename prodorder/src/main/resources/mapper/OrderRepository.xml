@@ -81,17 +81,11 @@
         SELECT EXISTS(SELECT 1 FROM order_order WHERE order_sn = #{orderSn} AND status = 'PENDING_PAYMENT')
     </select>
 
-    <insert id="recordCancellation">
-        INSERT INTO event_publish_record (event_id, payload)
-        VALUES (CONCAT('cancel-', #{orderSn}), JSON_OBJECT(
-            'eventId', CONCAT('cancel-', #{orderSn}), 'version', 1,
-            'occurredAt', DATE_FORMAT(UTC_TIMESTAMP(6), '%Y-%m-%dT%H:%i:%s.%fZ'), 'orderSn', #{orderSn}))
-    </insert>
     <insert id="recordRetry">
         INSERT INTO order_restore_retry (order_sn) VALUES (#{orderSn})
     </insert>
-    <select id="retries" resultType="string">
-        SELECT order_sn FROM order_restore_retry
+    <select id="restorePending" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM order_restore_retry WHERE order_sn = #{orderSn})
     </select>
     <delete id="removeRetry">
         DELETE FROM order_restore_retry WHERE order_sn = #{orderSn}

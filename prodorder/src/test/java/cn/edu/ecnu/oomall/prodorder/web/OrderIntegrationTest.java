@@ -34,7 +34,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import cn.edu.ecnu.oomall.messaging.OrderTimeoutV1;
-import cn.edu.ecnu.oomall.prodorder.service.OrderService;
 import cn.edu.ecnu.oomall.prodorder.service.OrderTimeoutConsumer;
 
 @SpringBootTest(properties = {"internal.service-token=test-token", "rocketmq.initial-delay=3600000",
@@ -52,7 +51,7 @@ class OrderIntegrationTest {
             {"cartItemIds":[1,2],"addressId":3,"requestId":"first","message":"hello"}
             """;
     private static final Set<String> deductions = ConcurrentHashMap.newKeySet();
-    private static final Set<String> restorations = ConcurrentHashMap.newKeySet();
+    private static final java.util.concurrent.ConcurrentLinkedQueue<String> restorations = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private static HttpServer server;
     private static volatile int secondShop;
     private static volatile boolean failRestore;
@@ -60,7 +59,6 @@ class OrderIntegrationTest {
 
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
-    @Autowired OrderService service;
     @Autowired OrderTimeoutConsumer timeouts;
     @Autowired ObjectMapper mapper;
 
@@ -171,11 +169,14 @@ class OrderIntegrationTest {
         return "/" + json.readTree(response).at("/data/id").asLong();
     }
 
-    private void checkRows(int orders, int events) {
+    private void checkRows(int orders, int restored) {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_order", Integer.class)).isEqualTo(orders);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_item", Integer.class)).isEqualTo(2 * orders);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM event_publish_record WHERE deliver_at IS NULL",
-                Integer.class)).isEqualTo(events);
+                Integer.class)).isZero();
+        if (orders > 0) {
+            assertThat(restorations).hasSize(restored);
+        }
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM event_publish_record WHERE deliver_at IS NOT NULL",
                 Integer.class)).isEqualTo(orders);
     }
@@ -261,8 +262,39 @@ class OrderIntegrationTest {
         mvc.perform(put(path).cookie(customer)).andExpect(status().isConflict());
         checkRows(1, 1);
         timeouts.consume(timeout());
-        assertThat(jdbc.queryForObject("SELECT payload->>'$.orderSn' FROM event_publish_record WHERE deliver_at IS NULL", String.class))
-                .isEqualTo(deductions.iterator().next());
+        assertThat(restorations).containsExactly("restore-" + deductions.iterator().next());
+    }
+
+    @Test
+    void customerCanRetryFailedRestoration() throws Exception {
+        String path = ORDERS + createOrder();
+        failRestore = true;
+        mvc.perform(put(path + "/cancel").cookie(customer)).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("STOCK_RESTORE_PENDING"));
+        retryAsOwner(path);
+    }
+
+    @Test
+    void failedTimeoutRestorationWaitsForCustomer() throws Exception {
+        String path = ORDERS + createOrder();
+        jdbc.update("UPDATE order_order SET payment_deadline = NOW() - INTERVAL 1 MINUTE");
+        failRestore = true;
+        timeouts.consume(timeout());
+        failRestore = false;
+        timeouts.consume(timeout());
+        assertThat(restorations).isEmpty();
+        retryAsOwner(path);
+    }
+
+    private void retryAsOwner(String path) throws Exception {
+        mvc.perform(get(path).cookie(customer)).andExpect(jsonPath("$.data.status").value("CANCELED"))
+                .andExpect(jsonPath("$.data.stockRestorePending").value(true));
+        failRestore = false;
+        mvc.perform(put(path + "/cancel").cookie(new Cookie("JSESSIONID", "bob"))).andExpect(status().isNotFound());
+        mvc.perform(put(path + "/cancel").cookie(customer)).andExpect(status().isOk());
+        mvc.perform(get(path).cookie(customer)).andExpect(jsonPath("$.data.stockRestorePending").value(false));
+        mvc.perform(put(path + "/cancel").cookie(customer)).andExpect(status().isConflict());
+        assertThat(restorations).containsExactly("restore-" + deductions.iterator().next());
     }
 
     @Test
@@ -336,7 +368,7 @@ class OrderIntegrationTest {
     }
 
     @Test
-    void failedItemWriteRollsBackAndRetriesRestoration() {
+    void failedItemWriteRetainsFailedCompensationForReconciliation() {
         failRestore = true;
         jdbc.execute("ALTER TABLE order_item ADD CONSTRAINT fail_item CHECK (quantity = 0)");
         try {
@@ -346,10 +378,8 @@ class OrderIntegrationTest {
         }
         checkRows(0, 0);
         assertThat(deductions).hasSize(1);
-        failRestore = false;
-        service.retryRestorations();
-        service.retryRestorations();
-        assertThat(restorations).containsExactly("restore-" + deductions.iterator().next());
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_restore_retry", Integer.class)).isZero();
+        assertThat(restorations).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT order_sn FROM order_restore_retry", String.class))
+                .isEqualTo(deductions.iterator().next());
     }
 }

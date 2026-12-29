@@ -31,7 +31,7 @@ public class OutboxPublisher {
         this.jdbc = jdbc;
         this.topic = topic;
         this.tag = switch (topic) {
-            case OrderCanceledV1.TOPIC -> OrderCanceledV1.class.getSimpleName();
+            case OrderTimeoutV1.TOPIC -> OrderTimeoutV1.class.getSimpleName();
             case ProductChangedV1.TOPIC -> ProductChangedV1.class.getSimpleName();
             default -> throw new IllegalArgumentException("unknown topic");
         };
@@ -42,8 +42,7 @@ public class OutboxPublisher {
 
     @Scheduled(fixedDelayString = "${outbox.delay:2000}", initialDelayString = "${rocketmq.initial-delay:0}")
     public void publish() throws MQClientException {
-        // 只有订单库的 Outbox 包含定时投递列。普通取消和商品变更仍立即发送。
-        String delivery = OrderCanceledV1.TOPIC.equals(topic)
+        String delivery = OrderTimeoutV1.TOPIC.equals(topic)
                 ? "CEIL(UNIX_TIMESTAMP(deliver_at) * 1000)" : "NULL";
         var pending = jdbc.query("""
                 SELECT event_id, payload, %s AS delivery FROM event_publish_record
@@ -51,13 +50,9 @@ public class OutboxPublisher {
                 ORDER BY retry_at LIMIT 50
                 """.formatted(delivery), (rs, row) -> {
             long deliverAt = rs.getLong("delivery");
-            boolean timed = !rs.wasNull();
             String key = rs.getString("event_id");
             byte[] body = rs.getString("payload").getBytes(StandardCharsets.UTF_8);
-            if (!timed) {
-                return new Message(topic, tag, key, body);
-            }
-            var message = new Message(OrderTimeoutV1.TOPIC, OrderTimeoutV1.class.getSimpleName(), key, body);
+            var message = new Message(topic, tag, key, body);
             // 按原支付截止时间投递，积压到期的消息立即检查。
             if (deliverAt > System.currentTimeMillis()) {
                 message.setDeliverTimeMs(deliverAt);

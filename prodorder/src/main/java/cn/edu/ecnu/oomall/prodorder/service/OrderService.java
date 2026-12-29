@@ -17,7 +17,6 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -184,15 +183,21 @@ public class OrderService {
         products.restore(token, new ProductClient.Restoration("restore-" + sn, sn));
     }
 
-    @Scheduled(fixedDelay = 60000)
-    public void retryRestorations() {
-        for (String sn : orders.retries()) {
-            try {
-                restore(sn);
-                orders.removeRetry(sn);
-            } catch (RuntimeException exception) {
-                log.error("Cannot restore stock for order {}", sn, exception);
-            }
+    private boolean restorePending(String sn) {
+        try {
+            restore(sn);
+            orders.removeRetry(sn);
+            return true;
+        } catch (RuntimeException exception) {
+            log.error("Stock restoration pending for order {}", sn, exception);
+            return false;
+        }
+    }
+
+    private void restoreForCustomer(String sn) {
+        if (!restorePending(sn)) {
+            throw new BusinessException("STOCK_RESTORE_PENDING", HttpStatus.SERVICE_UNAVAILABLE,
+                    "order canceled, retry cancellation to restore stock");
         }
     }
 
@@ -205,7 +210,9 @@ public class OrderService {
     }
 
     public OrderDetail detail(Long customerId, Long id) {
-        return new OrderDetail(owned(id, customerId, null), orders.items(id));
+        Order order = owned(id, customerId, null);
+        return new OrderDetail(order, orders.items(id),
+                order.status() == OrderStatus.CANCELED && orders.restorePending(order.orderSn()));
     }
 
     private Order owned(Long id, Long customerId, Long shopId) {
@@ -215,6 +222,11 @@ public class OrderService {
 
     public Order change(Long id, Long customerId, Long shopId, OrderStatus next) {
         Order order = owned(id, customerId, shopId);
+        if (next == OrderStatus.CANCELED && order.status() == OrderStatus.CANCELED
+                && orders.restorePending(order.orderSn())) {
+            restoreForCustomer(order.orderSn());
+            return order;
+        }
         if (!order.status().canChangeTo(next) || !changeStatus(order, next)) {
             if (next == OrderStatus.PAID) {
                 Order current = owned(id, customerId, shopId);
@@ -234,24 +246,36 @@ public class OrderService {
                 return false;
             }
             if (next == OrderStatus.CANCELED) {
-                // 取消状态和待发布事件一起提交，避免订单已取消却没有归还库存的依据。
-                orders.recordCancellation(order.orderSn());
+                // 先持久化归还任务，避免订单提交后宕机导致漏还。
+                orders.recordRetry(order.orderSn());
             }
             return true;
         });
+        if (Boolean.TRUE.equals(changed) && next == OrderStatus.CANCELED) {
+            restoreForCustomer(order.orderSn());
+        }
         return Boolean.TRUE.equals(changed);
     }
 
     public void cancelExpired(String orderSn) {
-        transaction.executeWithoutResult(status -> {
+        Boolean canceled = transaction.execute(status -> {
             if (orders.cancelIfExpired(orderSn) == 1) {
-                orders.recordCancellation(orderSn);
+                orders.recordRetry(orderSn);
+                return true;
             } else if (orders.isPending(orderSn)) {
                 // Broker 和数据库时钟可能有偏差，提前到达时让 MQ 重试。
                 throw new IllegalStateException("payment deadline has not passed");
             }
+            return false;
         });
+        if (Boolean.TRUE.equals(canceled)) {
+            restorePending(orderSn);
+        }
     }
 
-    public record OrderDetail(@JsonUnwrapped Order order, List<OrderItem> items) { }
+    public record OrderDetail(@JsonUnwrapped Order order, List<OrderItem> items, boolean stockRestorePending) {
+        public OrderDetail(Order order, List<OrderItem> items) {
+            this(order, items, false);
+        }
+    }
 }

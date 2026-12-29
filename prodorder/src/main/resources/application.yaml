@@ -1,7 +1,7 @@
 rocketmq:
   name-server: ${ROCKETMQ_NAME_SERVER:localhost:9876}
 outbox:
-  topic: order-canceled-v1
+  topic: order-timeout-v1
 
 spring:
   application:
