@@ -62,7 +62,7 @@ flowchart LR
 | --- | --- |
 | MySQL 8 | 业务事实、唯一约束、事务和库存条件更新 |
 | Redis | 登录 Session、商品缓存、短期幂等过滤 |
-| RocketMQ | 订单取消、商品变化事件 |
+| RocketMQ | 订单超时、商品变化事件 |
 | Elasticsearch | 商品名称与简介的关键词检索 |
 | Nacos | 服务注册发现和非敏感配置 |
 | Gateway | 对外统一 API 入口 |
@@ -88,8 +88,9 @@ flowchart LR
     Order --> Customer
     Order --> Product
 
-    Order -.OrderCanceledV1.-> MQ[RocketMQ]
-    MQ --> Product
+    Order -.OrderTimeoutV1.-> MQ[RocketMQ]
+    MQ --> Order
+    Order -->|同步归还库存| Product
     Product -.ProductChangedV1.-> MQ
     MQ --> Search
     Search --> ES[Elasticsearch]
@@ -497,7 +498,7 @@ API：GET /api/search/products，POST /internal/search/products/rebuild。
 - 一张订单只属于一个顾客、一个商户；
 - 保存商品与地址快照；
 - requestId 幂等；
-- 取消待付款订单并发布 OrderCanceledV1；
+- 取消待付款订单并同步归还库存；
 - 顾客确认订单后直接标记为已支付；
 - 商户标记发货；
 - 顾客确认收货。
@@ -571,7 +572,7 @@ sequenceDiagram
     end
 ~~~
 
-商品扣减和订单保存不在同一事务。订单保存失败时同步归还库存；补偿失败进入重试记录和告警。取消成功后通过事件最终归还库存。
+商品扣减和订单保存不在同一事务。订单保存失败时同步归还库存；补偿失败时保留记录供人工核对。取消成功后同步归还库存，失败后由顾客再次提交取消请求。
 
 ### 8.4 数据、API 与验收
 
@@ -615,7 +616,6 @@ event_id, event_type, aggregate_id, consume_time
 | Topic | Producer | Consumer | 作用 |
 | --- | --- | --- | --- |
 | order-timeout-v1 | prodorder | prodorder | 到期检查并取消待支付订单 |
-| order-canceled-v1 | prodorder | product | 归还库存 |
 | product-changed-v1 | product | elasticsearch | 更新搜索投影 |
 
 所有消息包含 eventId、version、occurredAt、aggregateId。Consumer 按 eventId 去重，校验版本，失败时抛异常触发重试。消息不能直接序列化 Entity 或 PO。
@@ -669,7 +669,7 @@ flowchart TD
     F --> G[顾客浏览并加入购物车]
     G --> H[创建订单并扣库存]
     H --> Q{顾客决定}
-    Q -->|取消| X[取消并发布库存归还事件]
+    Q -->|取消| X[取消并同步归还库存]
     Q -->|确认订单| T[(订单 PAID)]
     T --> U[商户标记发货]
     U --> V[(订单 SHIPPED)]
@@ -739,7 +739,7 @@ Kubernetes 包含 MySQL、Redis、RocketMQ NameServer/Broker、Nacos、Elasticse
 | 4 | customer 购物车 | 合并、归属、变价 |
 | 5 | prodorder 创建、查询和取消 | 快照、幂等、补偿 |
 | 6 | prodorder 确认订单 | 确认即已支付、重复确认幂等 |
-| 7 | RocketMQ 事件 | 订单取消后库存最终归还 |
+| 7 | RocketMQ 事件 | 到期自动取消待支付订单 |
 | 8 | prodorder 发货和确认收货 | 完整订单状态机 |
 | 9 | elasticsearch 搜索 | 增量索引和重建 |
 | 10 | Nacos、Gateway | 服务发现和统一入口 |

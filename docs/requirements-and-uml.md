@@ -642,10 +642,11 @@ flowchart LR
     Product --> Shop
     Order --> Customer
     Order --> Product
-    Order -.OrderCanceledV1.-> Product
+    Order -->|同步归还库存| Product
+    Order -.OrderTimeoutV1.-> Order
 ```
 
-各模块独立管理数据，禁止跨库查询。`prodorder` 创建订单时取得地址和商品快照，确认订单时直接更新本地状态，取消订单时通过事件通知商品模块归还库存。
+各模块独立管理数据，禁止跨库查询。`prodorder` 创建订单时取得地址和商品快照，确认订单时直接更新本地状态，取消订单时同步调用商品模块归还库存。
 
 ## 10. 状态机
 
@@ -706,7 +707,7 @@ stateDiagram-v2
 
 | 事件 | 生产者 | 消费者 | 业务作用 | 幂等键 |
 | --- | --- | --- | --- | --- |
-| `OrderCanceledV1` | `prodorder` | `product` | 归还订单占用的库存 | `eventId`，并检查订单号 |
+| `OrderTimeoutV1` | `prodorder` | `prodorder` | 检查付款期限并关单 | 订单号、状态和付款期限 |
 | `ProductChangedV1` | `product` | 查询投影（若实现） | 刷新只读商品列表 | `eventId` 与聚合版本 |
 
 消息只传递业务事实，不直接序列化数据库实体。消费者重复收到同一个事件时必须返回相同业务结果。

@@ -566,7 +566,7 @@ sequenceDiagram
 | Method | 服务内 Path | 调用方 | 功能描述 | 成功响应 `data` | 主要失败 |
 | --- | --- | --- | --- | --- | --- |
 | POST | `/internal/products/deduct` | `prodorder-service` | 对一个订单中的多个商品原子扣减库存 | `DeductProductsResponse` | 参数非法、商品不存在、不可购买、库存不足、操作参数冲突 |
-| POST | `/internal/products/restore` | `prodorder-service` 或后续订单取消事件消费者 | 按原扣减操作幂等归还库存 | `RestoreProductsResponse` | 参数非法、原扣减不存在、订单号不匹配、操作参数冲突 |
+| POST | `/internal/products/restore` | `prodorder-service` | 按原扣减操作幂等归还库存 | `RestoreProductsResponse` | 参数非法、原扣减不存在、订单号不匹配、操作参数冲突 |
 | GET | `/products/{productId}` | 顾客 | 读取公开商品详情；本 API 内部使用 Redis 缓存 | `PublicProductView` | 商品不存在、未上线 |
 
 #### 7.2.1 扣减库存
@@ -887,7 +887,7 @@ OOMALL [`CustomerController`](../../oomall/prodorder/src/main/java/cn/edu/xmu/oo
 | POST | `/orders` | 顾客 | 将选中的购物车项创建为订单 | 以 requestId 幂等；取得 CartSelection、AddressSnapshot、ProductSnapshot；检查单店；重算金额；扣库存；本地事务保存 Order/Items | 空购物车、跨店、商品变化、库存不足、保存失败补偿失败 | OOMALL 注释接口补全 |
 | GET | `/orders` | 顾客 | 分页查看自己的订单 | 按当前 customerId、status、begin/end 分页，不接受请求中的 customerId 覆盖身份 | 分页/时间非法 | 闭环补充 |
 | GET | `/orders/{id}` | 顾客 | 查看自己一笔订单及成交快照 | 以 id+当前 customerId 查询订单及快照项 | 不存在或越权 | 闭环补充 |
-| PUT | `/orders/{id}/cancel` | 顾客 | 取消尚未支付的订单 | 仅本人 `PENDING_PAYMENT → CANCELED`；事务写状态和待发布取消事件 | 状态不允许、越权 | 闭环补充 |
+| PUT | `/orders/{id}/cancel` | 顾客 | 取消尚未支付的订单 | 仅本人 `PENDING_PAYMENT → CANCELED`；提交后同步归还库存 | 状态不允许、越权 | 闭环补充 |
 | PUT | `/orders/{id}/confirm` | 顾客 | 确认已收货并完成订单 | 仅本人 `SHIPPED → COMPLETED`，记录 completedAt | 状态不允许、越权 | 闭环补充 |
 | GET | `/shops/{shopId}/orders` | 所属商户 | 分页查看本店订单 | 按 shopId、status、时间分页查本店订单 | Token 店铺与 Path 不一致 | OOMALL 资源风格适配 |
 | PUT | `/shops/{shopId}/orders/{id}/deliver` | 所属商户 | 将已付款的本店订单标记为发货 | 订单必须属于该店且为 PAID；改为 SHIPPED 并记录 shippedAt | 他店订单、状态不允许 | OOMALL 命名适配 |
@@ -962,7 +962,7 @@ sequenceDiagram
 - Repository：订单号唯一、订单与订单项同事务提交、金额为各项 `price × quantity` 之和；
 - Contract：Customer/Product 正常、库存不足、超时、部分扣减；
 - API：重复 `requestId` 返回同一业务结果，不创建第二张订单；
-- RocketMQ 延迟消息：未过期不取消，过期只取消 `PENDING_PAYMENT`，重复投递只产生一次取消事件；
+- RocketMQ 延迟消息：未过期不取消，过期只取消 `PENDING_PAYMENT`，重复投递只归还一次库存；
 - 补偿：第二件扣减失败时，第一件最终恢复；重复补偿不重复增加。
 
 OOMALL 的 [`OrderService`](../../oomall/prodorder/src/main/java/cn/edu/xmu/oomall/order/service/OrderService.java) 与 [`OrderListener`](../../oomall/prodorder/src/main/java/cn/edu/xmu/oomall/order/service/OrderListener.java) 中有注释掉的保存调用和未实现的事务回查，不能作为完成实现照抄；它们只用于识别订单对象、消息监听器接口和服务边界。
@@ -983,21 +983,20 @@ OOMALL 的 [`OrderService`](../../oomall/prodorder/src/main/java/cn/edu/xmu/ooma
 
 ### 11.1 为什么此时引入消息队列
 
-订单取消后，即使商品服务暂时不可用，库存也必须最终归还。通过 RocketMQ 发送取消事件，商品服务恢复后可继续处理。MQ 不代替本地事务，也不能假设消息只投递一次。
+订单取消提交后同步调用商品服务归还库存。调用失败时，订单服务保留同一事务写入的 `order_restore_retry` 记录。手动取消时返回 `503 STOCK_RESTORE_PENDING`。手动取消或超时关单后，若订单详情的 `stockRestorePending` 为 `true`，顾客可再次调用 `PUT /api/orders/{id}/cancel`，只重试库存归还。后台不扫描待归还记录。
 
-需要三类事件：
+需要两类事件：
 
 | Topic/Tag | 生产者 | 消费者 | 结果 |
 | --- | --- | --- | --- |
 | `order-timeout-v1 / OrderTimeoutV1` | prodorder | prodorder | 到达支付截止时间后检查并取消待支付订单 |
-| `order-canceled-v1 / OrderCanceledV1` | prodorder | product | 幂等归还库存 |
 | `product-changed-v1 / ProductChangedV1` | product | elasticsearch | 更新或删除搜索投影 |
 
 事件字段以 [消息契约](message-contracts.md) 为准。每条事件至少有 `eventId`、`version`、`occurredAt`、业务 ID 和业务载荷；搜索投影事件还带商品聚合版本，供消费者拒绝旧事件覆盖新数据。
 
 ### 11.2 Outbox 与幂等消费
 
-订单服务在同一个 MySQL 事务内取消订单 并插入 `event_publish_record`。后台 Publisher 扫描未发布记录，发送成功后标记；失败则重试。消费者先以 `event_id + consumer_name` 插入 `event_consume_record`，唯一键冲突表示已经处理。
+下单事务写入订单和超时消息。发布器扫描未发布记录，发送成功后标记，失败则重试。超时消费者只取消已到期且仍待支付的订单。
 
 ```mermaid
 sequenceDiagram
@@ -1005,11 +1004,19 @@ sequenceDiagram
     participant DB as Order MySQL
     participant MQ as RocketMQ
     participant P as product-service
-    O->>DB: 同一事务取消订单并写入 Outbox
-    O->>MQ: Publisher 发送取消事件，失败时重试
-    MQ-->>P: OrderCanceledV1（可能重复）
-    P->>P: 同一事务记录消费并归还库存
-    P-->>MQ: ACK
+    O->>DB: 同一事务创建订单并写入超时消息
+    O->>MQ: 发布定时消息
+    MQ-->>O: OrderTimeoutV1
+    O->>DB: 条件取消并记录待归还的订单号
+    opt 取消成功
+        O->>P: 同步归还库存
+        alt 归还成功
+            P-->>O: 归还成功
+            O->>DB: 删除归还记录
+        else 归还失败
+            Note over O,DB: 保留记录，等待顾客重试
+        end
+    end
 ```
 
 OOMALL [`OrderListener`](../../oomall/prodorder/src/main/java/cn/edu/xmu/oomall/order/service/OrderListener.java) 展示了 RocketMQ 事务监听器形状：
@@ -1030,7 +1037,7 @@ public RocketMQLocalTransactionState checkLocalTransaction(Message msg) {
 - 真实 RocketMQ 集成测试：生产、消费、Tag 路由；
 - 同一事件发送两次，库存只归还一次；
 - 消费者第一次抛异常，重试后成功；
-- MQ 停止期间取消订单，Outbox 保留事件，恢复 MQ 后库存最终归还；
+- MQ 停止期间下单，Outbox 保留超时事件，恢复 MQ 后到期关单；
 - 消费旧 `aggregateVersion` 不覆盖新搜索数据；
 - 无法处理的消息进入死信队列并产生告警，人工重放仍保持幂等。
 
@@ -1208,8 +1215,8 @@ Readiness 只有在服务能接流量时才成功；Liveness 只判断进程是�
 ### 14.5 故障演练
 
 - 清空 Redis：用户需要重新登录，商品事实和库存不丢失；
-- 停止 RocketMQ 后取消订单，恢复后库存最终归还；
-- 重复确认订单或重复投递取消消息，状态与库存只变化一次；
+- 停止 RocketMQ 后手动取消订单，验证库存仍同步归还；
+- 重复确认订单或重复投递超时消息，状态与库存只变化一次；
 - 清空 Elasticsearch：MySQL 不受影响，重建后恢复搜索；
 - 杀死订单服务：重启后未完成 Outbox/消费任务可继续；
 - 商品服务超时：下单失败且不产生无库存对应的有效订单。
