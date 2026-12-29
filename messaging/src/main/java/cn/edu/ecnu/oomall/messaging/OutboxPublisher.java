@@ -38,6 +38,7 @@ public class OutboxPublisher {
         producer = new DefaultMQProducer(topic + "-publisher");
         producer.setVipChannelEnabled(false);
         producer.setNamesrvAddr(address);
+        producer.setRetryTimesWhenSendFailed(2);
     }
 
     @Scheduled(fixedDelayString = "${outbox.delay:2000}", initialDelayString = "${rocketmq.initial-delay:0}")
@@ -46,8 +47,8 @@ public class OutboxPublisher {
                 ? "CEIL(UNIX_TIMESTAMP(deliver_at) * 1000)" : "NULL";
         var pending = jdbc.query("""
                 SELECT event_id, payload, %s AS delivery FROM event_publish_record
-                WHERE published_at IS NULL AND retry_at <= NOW(6)
-                ORDER BY retry_at LIMIT 50
+                WHERE published_at IS NULL
+                ORDER BY event_id LIMIT 50
                 """.formatted(delivery), (rs, row) -> {
             long deliverAt = rs.getLong("delivery");
             String key = rs.getString("event_id");
@@ -75,9 +76,6 @@ public class OutboxPublisher {
                 return;
             } catch (Exception exception) {
                 log.warn("Cannot publish event {}", message.getKeys(), exception);
-                jdbc.update("UPDATE event_publish_record SET retry_at = NOW(6) + INTERVAL 10 SECOND WHERE event_id = ?",
-                        message.getKeys());
-                break;
             }
         }
     }
