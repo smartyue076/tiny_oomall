@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -34,6 +35,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import cn.edu.ecnu.oomall.messaging.OrderTimeoutV1;
+import cn.edu.ecnu.oomall.prodorder.service.OrderService;
 import cn.edu.ecnu.oomall.prodorder.service.OrderTimeoutConsumer;
 
 @SpringBootTest(properties = {"internal.service-token=test-token", "rocketmq.initial-delay=3600000",
@@ -59,6 +61,7 @@ class OrderIntegrationTest {
 
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
+    @Autowired OrderService service;
     @Autowired OrderTimeoutConsumer timeouts;
     @Autowired ObjectMapper mapper;
 
@@ -185,6 +188,14 @@ class OrderIntegrationTest {
         String body = jdbc.queryForObject("SELECT payload FROM event_publish_record WHERE deliver_at IS NOT NULL",
                 String.class);
         return mapper.readValue(body, OrderTimeoutV1.class);
+    }
+
+    @Test
+    void createdOrderMatchesStoredOrder() {
+        var first = service.create(11L, List.of(1L, 2L), 3L, "hello", "first");
+        assertThat(first.order().id()).isNotNull();
+        assertThat(first.order().createdAt()).isNotNull();
+        assertThat(service.detail(11L, first.order().id()).order()).isEqualTo(first.order());
     }
 
     @Test
@@ -368,14 +379,24 @@ class OrderIntegrationTest {
     }
 
     @Test
-    void failedItemWriteRetainsFailedCompensationForReconciliation() {
-        failRestore = true;
+    void failedItemWriteRollsBackBeforeStockDeduction() {
         jdbc.execute("ALTER TABLE order_item ADD CONSTRAINT fail_item CHECK (quantity = 0)");
         try {
             assertThatThrownBy(() -> mvc.perform(create(BODY))).hasRootCauseInstanceOf(java.sql.SQLException.class);
         } finally {
             jdbc.execute("ALTER TABLE order_item DROP CHECK fail_item");
         }
+        checkRows(0, 0);
+        assertThat(deductions).isEmpty();
+        assertThat(restorations).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_restore_retry", Integer.class)).isZero();
+    }
+
+    @Test
+    void failedCompensationAfterDeductionTimeoutIsRetainedForReconciliation() throws Exception {
+        delayDeduction = true;
+        failRestore = true;
+        mvc.perform(create(BODY)).andExpect(status().isServiceUnavailable());
         checkRows(0, 0);
         assertThat(deductions).hasSize(1);
         assertThat(restorations).isEmpty();

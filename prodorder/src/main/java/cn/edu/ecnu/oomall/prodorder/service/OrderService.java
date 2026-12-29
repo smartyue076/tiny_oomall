@@ -80,86 +80,117 @@ public class OrderService {
     /**
      * 将顾客勾选的同一店铺的购物车项创建为一笔订单。
      *
-     * @param ids 对应 customer_cart.id，由顾客服务校验归属并查出商品 ID 和数量
-     * @param requestId 同一顾客重试下单时沿用的请求标识（前端保证生成的同一人的同一订单，requestId相同）
+     * @param cartItemIds 购物车项 ID，由顾客服务校验归属
+     * @param requestId 同一顾客重试下单时沿用的请求标识
      */
-    public OrderDetail create(Long customerId, List<Long> ids, Long addressId, String message, String requestId) {
-        // 先检查幂等记录，避免重试时因购物车或商品价格变化而重复结算。
-        Order existing = orders.findByRequest(customerId, requestId).orElse(null);
-        if (existing != null) {
-            return replay(existing);
+    public OrderDetail create(Long customerId, List<Long> cartItemIds, Long addressId,
+                              String message, String requestId) {
+        // 重试时沿用首次下单的价格和地址。
+        Order existingOrder = orders.findByRequest(customerId, requestId).orElse(null);
+        if (existingOrder != null) {
+            return replay(existingOrder);
         }
 
-        // 获取购物车数据
-        List<Selection> selected = customers.selections(token, new CustomerClient.SelectionRequest(customerId, ids)).data();
-        if (selected.isEmpty() || selected.size() != ids.size()) {
+        List<Selection> cartItems = loadCartItems(customerId, cartItemIds);
+        CustomerClient.Address shippingAddress = customers.address(customerId, addressId).data();
+        Checkout checkout = calculateCheckout(cartItems);
+        Order order = buildPendingOrder(customerId, shippingAddress, checkout, message, requestId);
+        return saveOrderAndDeductStock(order, checkout.items());
+    }
+
+    private List<Selection> loadCartItems(Long customerId, List<Long> cartItemIds) {
+        var request = new CustomerClient.SelectionRequest(customerId, cartItemIds);
+        List<Selection> cartItems = customers.selections(token, request).data();
+        if (cartItems.isEmpty() || cartItems.size() != cartItemIds.size()) {
             throw new BusinessException("CART_INVALID", HttpStatus.BAD_REQUEST, "invalid cart selection");
         }
+        return cartItems;
+    }
 
-        // 查询收货地址
-        // 为什么不只保存 addressId？
-        // 因为用户以后可能修改甚至删除自己的收货地址。
-        // 如果订单只关联地址 ID，历史订单的收货信息就可能随着用户地址变化而变化。
-        CustomerClient.Address address = customers.address(customerId, addressId).data();
+    private record Checkout(Long shopId, List<OrderItem> items, long totalAmount) { }
 
-        // 按商品 ID 关联购物车数量和最新商品快照
-        Map<Long, Product> snapshots = new HashMap<>();
-        for (Product product : products.snapshots(token, selected.stream().map(Selection::productId).toList()).data()) {
-            snapshots.put(product.productId(), product);
+    private Checkout calculateCheckout(List<Selection> cartItems) {
+        List<Long> productIds = cartItems.stream().map(Selection::productId).toList();
+        Map<Long, Product> productsById = new HashMap<>();
+        for (Product product : products.snapshots(token, productIds).data()) {
+            productsById.put(product.productId(), product);
         }
-        List<OrderItem> items = new ArrayList<>();
+
         Long shopId = null;
-        // 计算订单总额
-        long amount = 0;
-        for (Selection selection : selected) {
-            Product product = snapshots.get(selection.productId());
+        long totalAmount = 0;
+        List<OrderItem> orderItems = new ArrayList<>();
+        for (Selection cartItem : cartItems) {
+            Product product = productsById.get(cartItem.productId());
             if (product == null) {
                 throw new BusinessException("PRODUCT_UNAVAILABLE", HttpStatus.CONFLICT, "product unavailable");
             }
-            if (shopId != null && !shopId.equals(product.shopId())) {
+            if (shopId == null) {
+                shopId = product.shopId();
+            } else if (!shopId.equals(product.shopId())) {
                 throw new BusinessException("CROSS_SHOP", HttpStatus.BAD_REQUEST, "select products from one shop");
             }
-            shopId = product.shopId();
-            // 快照只能用于预检，并发下单时以商品服务实际扣减的结果为准。
-            if (selection.quantity() > product.stock()) {
+            // 快照仅用于预检，并发下单以商品服务实际扣减的结果为准。
+            if (cartItem.quantity() > product.stock()) {
                 throw new BusinessException("STOCK_NOT_ENOUGH", HttpStatus.CONFLICT, "stock not enough");
             }
-            OrderItem item = new OrderItem(product.productId(), product.name(), product.price(), selection.quantity());
-            amount = Math.addExact(amount, item.subtotal());
-            items.add(item);
+            OrderItem orderItem = new OrderItem(product.productId(), product.name(), product.price(), cartItem.quantity());
+            totalAmount = Math.addExact(totalAmount, orderItem.subtotal());
+            orderItems.add(orderItem);
         }
+        return new Checkout(shopId, orderItems, totalAmount);
+    }
 
-        String sn = UUID.randomUUID().toString();
-        Order order = new Order(null, sn, customerId, shopId, address.consignee(), address.mobile(), address.address(),
-                message, amount, OrderStatus.PENDING_PAYMENT, Instant.now().plus(30, ChronoUnit.MINUTES),
-                null, null, null, requestId);
-        List<StockItem> stock = items.stream().map(item -> new StockItem(item.productId(), item.quantity())).toList();
-        // 本地事务只能回滚订单和订单项。远程扣减成功后若本地写入失败，需要主动归还库存。
-        AtomicBoolean deducted = new AtomicBoolean();
+    private Order buildPendingOrder(Long customerId, CustomerClient.Address shippingAddress, Checkout checkout,
+                                    String message, String requestId) {
+        String orderSn = UUID.randomUUID().toString();
+        Instant createdAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        Instant paymentDeadline = createdAt.plus(30, ChronoUnit.MINUTES);
+        // 保存收货地址快照，避免顾客修改或删除地址后影响历史订单。
+        return new Order(null, orderSn, customerId, checkout.shopId(), shippingAddress.consignee(),
+                shippingAddress.mobile(), shippingAddress.address(), message, checkout.totalAmount(),
+                OrderStatus.PENDING_PAYMENT, paymentDeadline, null, null, createdAt, requestId);
+    }
+
+    private OrderDetail saveOrderAndDeductStock(Order order, List<OrderItem> orderItems) {
+        String orderSn = order.orderSn();
+        List<StockItem> stockItems = orderItems.stream()
+                .map(item -> new StockItem(item.productId(), item.quantity())).toList();
+        AtomicBoolean stockDeducted = new AtomicBoolean();
         try {
             return transaction.execute(status -> {
-                // 先插入订单，利用 (customer_id, request_id) 唯一约束拦住并发重试。
-                orders.insert(order);
-                orders.recordTimeout(sn);
-                // 回查数据库生成的订单 ID，供订单项关联。
-                Order saved = orders.findByRequest(customerId, requestId).orElseThrow();
-                products.deduct(token, new ProductClient.Deduction(sn, sn, stock));
-                deducted.set(true);
-                orders.insertItems(saved.id(), items);
-                return new OrderDetail(saved, items);
+                // 【本地写入失败】订单、明细或超时事件写入时抛出异常。
+                // 【处理】TransactionTemplate 回滚本地写入。此时还未调用商品服务，无需归还库存。
+                Order savedOrder = orders.insert(order);
+                orders.insertItems(savedOrder.id(), orderItems);
+                orders.recordTimeout(orderSn);
+
+                // 让 FeignException 传出回调，先回滚本地事务，再由外层判断是否需要归还库存。
+                products.deduct(token, new ProductClient.Deduction(orderSn, orderSn, stockItems));
+                // 此时商品服务已确认扣减成功。回调返回后，TransactionTemplate 才会提交订单事务。
+                stockDeducted.set(true);
+                return new OrderDetail(savedOrder, orderItems);
             });
         } catch (FeignException exception) {
-            // 批量扣减是原子的，只有超时和服务端异常可能导致结果未知。
+            // 【扣减结果未知】请求超时或断连（状态码为负），或收到 5xx。商品服务可能已扣减成功。
+            // 【处理】用原扣减编号请求归还库存，再向上抛出原异常。
             if (exception.status() < 0 || exception.status() >= 500) {
-                compensate(sn);
+                compensate(orderSn);
             }
+
+            // 【扣减被拒绝】4xx（如库存不足返回 409）跳过补偿。
+            // 【统一处理】无论是否需要补偿，本次下单均已失败，向上抛出原异常。
             throw exception;
         } catch (RuntimeException exception) {
-            if (deducted.get()) {
-                compensate(sn);
+            if (stockDeducted.get()) {
+                // 【扣减成功后本地事务报错】例如执行 COMMIT 时，订单服务与 MySQL 的连接中断。
+                // 【处理】本地回滚无法撤销远程扣减，当前实现会请求归还库存，再抛出原异常。
+                compensate(orderSn);
             } else if (exception instanceof DuplicateKeyException) {
-                Order winner = orders.findByRequest(customerId, requestId).orElseThrow(() -> exception);
-                return replay(winner);
+                // 【唯一键冲突】同一顾客并发提交相同 requestId，另一个请求可能已创建订单。
+                // 【处理】按顾客和请求编号回查。查到则重放首次下单结果，查不到则抛出原异常。
+                Order concurrentOrder = orders.findByRequest(order.customerId(), order.requestId())
+                        .orElseThrow(() -> exception);
+                return replay(concurrentOrder);
             }
             throw exception;
         }

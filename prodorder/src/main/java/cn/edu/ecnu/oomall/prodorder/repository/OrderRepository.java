@@ -17,7 +17,22 @@ public interface OrderRepository {
 
     List<OrderItem> items(Long orderId);
 
-    void insert(Order order);
+    default Order insert(Order order) {
+        GeneratedKey key = new GeneratedKey();
+        insertOrder(order, key);
+        return order.withId(key.id);
+    }
+
+    void insertOrder(@Param("order") Order order, @Param("key") GeneratedKey key);
+
+    // Order 是不可变记录，单独接收 MyBatis 回填的自增主键。
+    final class GeneratedKey {
+        private Long id;
+
+        public void setId(Long id) {
+            this.id = id;
+        }
+    }
 
     void insertItems(Long orderId, List<OrderItem> items);
 

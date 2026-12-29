@@ -21,11 +21,12 @@
         SELECT product_id, product_name, price, quantity FROM order_item WHERE order_id = #{orderId} ORDER BY id
     </select>
 
-    <insert id="insert">
+    <insert id="insertOrder" useGeneratedKeys="true" keyProperty="key.id">
         INSERT INTO order_order (order_sn, customer_id, shop_id, consignee, mobile, address, message,
-                                 product_amount, status, payment_deadline, request_id)
-        VALUES (#{orderSn}, #{customerId}, #{shopId}, #{consignee}, #{mobile}, #{address}, #{message},
-                #{productAmount}, #{status}, #{paymentDeadline}, #{requestId})
+                                 product_amount, status, payment_deadline, request_id, created_at)
+        VALUES (#{order.orderSn}, #{order.customerId}, #{order.shopId}, #{order.consignee}, #{order.mobile},
+                #{order.address}, #{order.message}, #{order.productAmount}, #{order.status},
+                #{order.paymentDeadline}, #{order.requestId}, #{order.createdAt})
     </insert>
 
     <insert id="insertItems">
