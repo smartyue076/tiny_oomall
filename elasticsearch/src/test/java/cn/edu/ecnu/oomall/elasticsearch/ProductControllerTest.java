@@ -19,7 +19,7 @@ import org.springframework.web.client.ResourceAccessException;
 
 import cn.edu.ecnu.oomall.core.exception.BusinessException;
 
-@SpringBootTest(properties = "rocketmq.initial-delay=3600000")
+@SpringBootTest(properties = "rocketmq.consumer.auto-start=false")
 @AutoConfigureMockMvc
 class ProductControllerTest {
     @Autowired MockMvc mvc;

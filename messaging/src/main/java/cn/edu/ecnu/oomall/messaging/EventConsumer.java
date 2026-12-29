@@ -8,10 +8,10 @@ import org.apache.rocketmq.common.consumer.ConsumeFromWhere;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 
 public abstract class EventConsumer<T> {
@@ -25,6 +25,9 @@ public abstract class EventConsumer<T> {
     @Value("${rocketmq.name-server}")
     private String address;
 
+    @Value("${rocketmq.consumer.auto-start:true}")
+    private boolean autoStart;
+
     protected EventConsumer(String topic, String group, Class<T> type, ObjectMapper mapper) {
         this.topic = topic;
         this.group = group;
@@ -34,8 +37,13 @@ public abstract class EventConsumer<T> {
 
     public abstract void consume(T event);
 
-    // MQ 暂不可用时不阻塞服务启动，定时重试订阅。
-    @Scheduled(fixedDelay = 10000, initialDelayString = "${rocketmq.initial-delay:0}")
+    @PostConstruct
+    void start() throws MQClientException {
+        if (autoStart) {
+            subscribe();
+        }
+    }
+
     public synchronized void subscribe() throws MQClientException {
         if (consumer != null) {
             return;

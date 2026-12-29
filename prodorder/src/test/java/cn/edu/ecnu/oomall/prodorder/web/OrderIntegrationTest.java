@@ -37,7 +37,8 @@ import cn.edu.ecnu.oomall.messaging.OrderTimeoutV1;
 import cn.edu.ecnu.oomall.prodorder.service.OrderService;
 import cn.edu.ecnu.oomall.prodorder.service.OrderTimeoutConsumer;
 
-@SpringBootTest(properties = {"internal.service-token=test-token", "rocketmq.initial-delay=3600000"})
+@SpringBootTest(properties = {"internal.service-token=test-token", "rocketmq.initial-delay=3600000",
+        "rocketmq.consumer.auto-start=false"})
 @AutoConfigureMockMvc
 @Testcontainers
 class OrderIntegrationTest {
