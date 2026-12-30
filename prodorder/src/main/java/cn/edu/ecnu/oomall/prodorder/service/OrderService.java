@@ -17,6 +17,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -210,6 +211,16 @@ public class OrderService {
             log.error("Cannot record stock compensation for order {}", orderSn, exception);
         }
         tryRestoreStock(orderSn);
+    }
+
+    @Scheduled(fixedDelayString = "${stock.compensation.delay-ms:10000}")
+    public void retryStockCompensation() {
+        for (String orderSn : orders.listDueCompensations()) {
+            // 领取后即提交，不在远程归还期间持有行锁。
+            if (orders.claimCompensation(orderSn) == 1) {
+                tryRestoreStock(orderSn);
+            }
+        }
     }
 
     private boolean tryRestoreStock(String orderSn) {

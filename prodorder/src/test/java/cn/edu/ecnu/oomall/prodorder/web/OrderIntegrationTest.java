@@ -1,6 +1,7 @@
 package cn.edu.ecnu.oomall.prodorder.web;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -39,7 +40,7 @@ import cn.edu.ecnu.oomall.prodorder.service.OrderService;
 import cn.edu.ecnu.oomall.prodorder.service.OrderTimeoutConsumer;
 
 @SpringBootTest(properties = {"internal.service-token=test-token", "rocketmq.initial-delay=3600000",
-        "rocketmq.consumer.auto-start=false"})
+        "rocketmq.consumer.auto-start=false", "stock.compensation.delay-ms=200"})
 @AutoConfigureMockMvc
 @Testcontainers
 class OrderIntegrationTest {
@@ -290,7 +291,7 @@ class OrderIntegrationTest {
     }
 
     @Test
-    void failedTimeoutRestorationWaitsForCustomer() throws Exception {
+    void failedTimeoutRestorationIsRetriedByScheduler() throws Exception {
         String path = ORDERS + createOrder();
         jdbc.update("UPDATE order_order SET payment_deadline = NOW() - INTERVAL 1 MINUTE");
         failRestore = true;
@@ -298,7 +299,39 @@ class OrderIntegrationTest {
         failRestore = false;
         timeouts.consume(timeout());
         assertThat(restorations).isEmpty();
-        retryAsOwner(path);
+        assertThat(jdbc.queryForObject("""
+                SELECT next_retry_at >= created_at + INTERVAL 10 SECOND AND retry_count = 0
+                FROM stock_compensation_record
+                """, Boolean.class)).isTrue();
+        retryDueAndAwaitSuccess();
+        mvc.perform(get(path).cookie(customer)).andExpect(jsonPath("$.data.stockRestorePending").value(false));
+    }
+
+    private void retryDueAndAwaitSuccess() {
+        jdbc.update("UPDATE stock_compensation_record SET next_retry_at = NOW(6)");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() ->
+                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM stock_compensation_record", Integer.class))
+                        .isZero());
+        service.retryStockCompensation();
+        assertThat(restorations).containsExactly("restore-" + deductions.values().iterator().next());
+    }
+
+    @Test
+    void missingDeductionBacksOffWithoutBlockingOtherOrders() {
+        deductions.put("deduct-ready", "ready");
+        jdbc.update("""
+                INSERT INTO stock_compensation_record (order_sn, next_retry_at)
+                VALUES ('missing', NOW(6) - INTERVAL 1 MINUTE), ('ready', NOW(6))
+                """);
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> {
+            assertThat(jdbc.queryForList("SELECT order_sn FROM stock_compensation_record", String.class))
+                    .containsExactly("missing");
+            assertThat(jdbc.queryForObject("""
+                    SELECT retry_count = 1 AND next_retry_at > NOW(6)
+                    FROM stock_compensation_record WHERE order_sn = 'missing'
+                    """, Boolean.class)).isTrue();
+        });
+        assertThat(restorations).containsExactly("restore-ready");
     }
 
     private void retryAsOwner(String path) throws Exception {
@@ -399,7 +432,7 @@ class OrderIntegrationTest {
     }
 
     @Test
-    void failedCompensationAfterDeductionTimeoutIsRetainedForReconciliation() throws Exception {
+    void failedCompensationAfterDeductionTimeoutIsRetriedWithoutOrder() throws Exception {
         delayDeduction = true;
         failRestore = true;
         mvc.perform(create(BODY)).andExpect(status().isServiceUnavailable());
@@ -408,5 +441,7 @@ class OrderIntegrationTest {
         assertThat(restorations).isEmpty();
         assertThat(jdbc.queryForObject("SELECT order_sn FROM stock_compensation_record", String.class))
                 .isEqualTo(deductions.values().iterator().next());
+        failRestore = false;
+        retryDueAndAwaitSuccess();
     }
 }

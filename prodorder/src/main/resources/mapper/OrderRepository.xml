@@ -72,6 +72,18 @@
     <insert id="recordCompensation">
         INSERT INTO stock_compensation_record (order_sn) VALUES (#{orderSn})
     </insert>
+    <select id="listDueCompensations" resultType="string">
+        SELECT order_sn FROM stock_compensation_record
+        WHERE next_retry_at &lt;= CURRENT_TIMESTAMP(6)
+        ORDER BY next_retry_at, order_sn LIMIT 50
+    </select>
+    <!-- 多实例只有一个能领取本轮任务。提前安排下次重试，进程中断后任务仍会到期。 -->
+    <update id="claimCompensation">
+        UPDATE stock_compensation_record
+        SET next_retry_at = TIMESTAMPADD(SECOND, LEAST(600, 20 * POWER(2, LEAST(retry_count, 5))), CURRENT_TIMESTAMP(6)),
+            retry_count = retry_count + 1
+        WHERE order_sn = #{orderSn} AND next_retry_at &lt;= CURRENT_TIMESTAMP(6)
+    </update>
     <select id="hasPendingCompensation" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM stock_compensation_record WHERE order_sn = #{orderSn})
     </select>

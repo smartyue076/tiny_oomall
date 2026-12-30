@@ -4,6 +4,10 @@ outbox:
   topic: order-timeout-v1
 
 spring:
+  task:
+    scheduling:
+      pool:
+        size: 2 # 库存补偿等待远程响应时，仍可发布订单超时消息
   application:
     name: prodorder
   cloud:

@@ -46,6 +46,10 @@ public interface OrderRepository {
 
     void recordCompensation(String orderSn);
 
+    List<String> listDueCompensations();
+
+    int claimCompensation(String orderSn);
+
     boolean hasPendingCompensation(String orderSn);
 
     void removeCompensation(String orderSn);

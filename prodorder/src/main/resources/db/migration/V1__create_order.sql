@@ -37,5 +37,8 @@ CREATE TABLE order_item (
 
 CREATE TABLE stock_compensation_record (
     order_sn VARCHAR(64) PRIMARY KEY,
-    created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+    created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    retry_count INT NOT NULL DEFAULT 0,
+    next_retry_at TIMESTAMP(6) NOT NULL DEFAULT (CURRENT_TIMESTAMP(6) + INTERVAL 10 SECOND),
+    KEY idx_compensation_due (next_retry_at, order_sn)
 );
