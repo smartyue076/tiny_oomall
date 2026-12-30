@@ -983,7 +983,9 @@ OOMALL 的 [`OrderService`](../../oomall/prodorder/src/main/java/cn/edu/xmu/ooma
 
 ### 11.1 为什么此时引入消息队列
 
-订单取消提交后同步调用商品服务归还库存。调用失败时，订单服务保留同一事务写入的 `order_restore_retry` 记录。手动取消时返回 `503 STOCK_RESTORE_PENDING`。手动取消或超时关单后，若订单详情的 `stockRestorePending` 为 `true`，顾客可再次调用 `PUT /api/orders/{id}/cancel`，只重试库存归还。后台不扫描待归还记录。
+订单取消提交后同步调用商品服务归还库存。调用失败时，订单服务保留同一事务写入的 `stock_compensation_record` 记录。手动取消时返回 `503 STOCK_RESTORE_PENDING`。手动取消或超时关单后，若订单详情的 `stockRestorePending` 为 `true`，顾客可再次调用 `PUT /api/orders/{id}/cancel`，只重试库存归还。下单失败后需要归还库存时，订单服务也会单独记录补偿任务，即使订单已回滚也能重试。
+
+订单服务每轮结束后等待 10 秒（可用 `stock.compensation.delay-ms` 调整），按 `next_retry_at` 选取最多 50 条到期记录。新任务首次等待 10 秒。后台用条件更新领取任务，增加 `retry_count`，并提前安排下一次重试，间隔从 20 秒开始翻倍，最长 10 分钟。领取后再调用商品服务，沿用原归还操作 ID。归还成功后删除记录。若一直找不到原扣减，任务会持续重试并记录错误，需要按订单号核对商品服务的扣减流水。
 
 需要两类事件：
 
@@ -996,7 +998,7 @@ OOMALL 的 [`OrderService`](../../oomall/prodorder/src/main/java/cn/edu/xmu/ooma
 
 ### 11.2 Outbox 与幂等消费
 
-下单事务写入订单和超时消息。发布器扫描未发布记录，发送成功后标记，失败则重试。超时消费者只取消已到期且仍待支付的订单。
+订单行同时保存超时消息的发送状态。发布器扫描 `status = PENDING_PAYMENT` 且 `timeout_published_at IS NULL` 的订单，按 `payment_deadline` 设置投递时间。Broker 确认后写入发送时间，失败则下一轮重试。超时消费者只取消已到期且仍待支付的订单。
 
 ```mermaid
 sequenceDiagram
@@ -1004,7 +1006,7 @@ sequenceDiagram
     participant DB as Order MySQL
     participant MQ as RocketMQ
     participant P as product-service
-    O->>DB: 同一事务创建订单并写入超时消息
+    O->>DB: 创建订单，超时消息发送时间留空
     O->>MQ: 发布定时消息
     MQ-->>O: OrderTimeoutV1
     O->>DB: 条件取消并记录待归还的订单号
@@ -1014,7 +1016,7 @@ sequenceDiagram
             P-->>O: 归还成功
             O->>DB: 删除归还记录
         else 归还失败
-            Note over O,DB: 保留记录，等待顾客重试
+            Note over O,DB: 保留记录，后台定时重试，顾客也可手动重试
         end
     end
 ```
@@ -1037,11 +1039,11 @@ public RocketMQLocalTransactionState checkLocalTransaction(Message msg) {
 - 真实 RocketMQ 集成测试：生产、消费、Tag 路由；
 - 同一事件发送两次，库存只归还一次；
 - 消费者第一次抛异常，重试后成功；
-- MQ 停止期间下单，Outbox 保留超时事件，恢复 MQ 后到期关单；
+- MQ 停止期间下单，订单保留未发送状态，恢复 MQ 后到期关单；
 - 消费旧 `aggregateVersion` 不覆盖新搜索数据；
 - 无法处理的消息进入死信队列并产生告警，人工重放仍保持幂等。
 
-**独立微服务判断：**不新增“MQ 微服务”。各业务服务仍能独立运行；关闭 MQ 时核心写操作写入 Outbox，异步结果暂时延迟。
+**独立微服务判断：**不新增“MQ 微服务”。各业务服务仍能独立运行；MQ 不可用时，订单行和商品消息表分别保留发送状态，异步结果暂时延迟。
 
 ## 12. 实验 9：`elasticsearch` 商品搜索
 
