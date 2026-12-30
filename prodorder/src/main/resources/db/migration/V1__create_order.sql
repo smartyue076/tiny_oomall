@@ -35,7 +35,7 @@ CREATE TABLE order_item (
     FOREIGN KEY (order_id) REFERENCES order_order(id)
 );
 
-CREATE TABLE order_restore_retry (
+CREATE TABLE stock_compensation_record (
     order_sn VARCHAR(64) PRIMARY KEY,
     created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
 );

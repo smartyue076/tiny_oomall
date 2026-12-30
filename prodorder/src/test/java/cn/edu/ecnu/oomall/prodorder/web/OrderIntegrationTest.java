@@ -146,7 +146,7 @@ class OrderIntegrationTest {
 
     @BeforeEach
     void reset() {
-        for (String table : new String[]{"order_item", "order_order", "order_restore_retry"}) {
+        for (String table : new String[]{"order_item", "order_order", "stock_compensation_record"}) {
             jdbc.update("DELETE FROM " + table);
         }
         deductions.clear();
@@ -395,7 +395,7 @@ class OrderIntegrationTest {
         checkRows(0, 0);
         assertThat(deductions).isEmpty();
         assertThat(restorations).isEmpty();
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_restore_retry", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM stock_compensation_record", Integer.class)).isZero();
     }
 
     @Test
@@ -406,7 +406,7 @@ class OrderIntegrationTest {
         checkRows(0, 0);
         assertThat(deductions).hasSize(1);
         assertThat(restorations).isEmpty();
-        assertThat(jdbc.queryForObject("SELECT order_sn FROM order_restore_retry", String.class))
+        assertThat(jdbc.queryForObject("SELECT order_sn FROM stock_compensation_record", String.class))
                 .isEqualTo(deductions.values().iterator().next());
     }
 }

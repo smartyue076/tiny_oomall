@@ -44,11 +44,11 @@ public interface OrderRepository {
 
     int cancelIfExpired(String orderSn);
 
-    void recordRetry(String orderSn);
+    void recordCompensation(String orderSn);
 
-    boolean restorePending(String orderSn);
+    boolean hasPendingCompensation(String orderSn);
 
-    void removeRetry(String orderSn);
+    void removeCompensation(String orderSn);
 
     record Filter(Long customerId, Long shopId, OrderStatus status, Instant begin, Instant end) { }
 }

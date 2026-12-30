@@ -202,35 +202,31 @@ public class OrderService {
     }
 
     private void compensate(String orderSn) {
+        // 下单事务已结束，先单独记录补偿，再走与取消订单相同的归还流程。
         try {
-            restore(orderSn);
+            orders.recordCompensation(orderSn);
         } catch (RuntimeException exception) {
-            log.error("Cannot restore stock for order {}", orderSn, exception);
-            // 【归还失败】例如商品服务暂时不可用，或原扣减尚未提交，查询不到扣减记录。
-            // 【处理】下单已回滚，保存订单号供后续对账，归还时沿用同一操作编号。
-            orders.recordRetry(orderSn);
+            // 订单库故障时仍尝试归还库存，避免覆盖原始下单异常。
+            log.error("Cannot record stock compensation for order {}", orderSn, exception);
         }
+        tryRestoreStock(orderSn);
     }
 
-    private void restore(String orderSn) {
-        String restorationId = StockOperationIds.restoration(orderSn);
-        String deductionId = StockOperationIds.deduction(orderSn);
-        products.restore(token, new ProductClient.Restoration(restorationId, deductionId));
-    }
-
-    private boolean restorePending(String sn) {
+    private boolean tryRestoreStock(String orderSn) {
         try {
-            restore(sn);
-            orders.removeRetry(sn);
+            String restorationId = StockOperationIds.restoration(orderSn);
+            String deductionId = StockOperationIds.deduction(orderSn);
+            products.restore(token, new ProductClient.Restoration(restorationId, deductionId));
+            orders.removeCompensation(orderSn);
             return true;
         } catch (RuntimeException exception) {
-            log.error("Stock restoration pending for order {}", sn, exception);
+            log.error("Stock restoration pending for order {}", orderSn, exception);
             return false;
         }
     }
 
     private void restoreForCustomer(String sn) {
-        if (!restorePending(sn)) {
+        if (!tryRestoreStock(sn)) {
             throw new BusinessException("STOCK_RESTORE_PENDING", HttpStatus.SERVICE_UNAVAILABLE,
                     "order canceled, retry cancellation to restore stock");
         }
@@ -247,7 +243,7 @@ public class OrderService {
     public OrderDetail detail(Long customerId, Long id) {
         Order order = owned(id, customerId, null);
         return new OrderDetail(order, orders.items(id),
-                order.status() == OrderStatus.CANCELED && orders.restorePending(order.orderSn()));
+                order.status() == OrderStatus.CANCELED && orders.hasPendingCompensation(order.orderSn()));
     }
 
     private Order owned(Long id, Long customerId, Long shopId) {
@@ -258,7 +254,7 @@ public class OrderService {
     public Order change(Long id, Long customerId, Long shopId, OrderStatus next) {
         Order order = owned(id, customerId, shopId);
         if (next == OrderStatus.CANCELED && order.status() == OrderStatus.CANCELED
-                && orders.restorePending(order.orderSn())) {
+                && orders.hasPendingCompensation(order.orderSn())) {
             restoreForCustomer(order.orderSn());
             return order;
         }
@@ -282,7 +278,7 @@ public class OrderService {
             }
             if (next == OrderStatus.CANCELED) {
                 // 先持久化归还任务，避免订单提交后宕机导致漏还。
-                orders.recordRetry(order.orderSn());
+                orders.recordCompensation(order.orderSn());
             }
             return true;
         });
@@ -295,13 +291,13 @@ public class OrderService {
     public void cancelExpired(String orderSn) {
         Boolean canceled = transaction.execute(status -> {
             if (orders.cancelIfExpired(orderSn) == 1) {
-                orders.recordRetry(orderSn);
+                orders.recordCompensation(orderSn);
                 return true;
             }
             return false;
         });
         if (Boolean.TRUE.equals(canceled)) {
-            restorePending(orderSn);
+            tryRestoreStock(orderSn);
         }
     }
 

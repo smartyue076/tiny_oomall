@@ -69,13 +69,13 @@
           AND payment_deadline &lt;= CURRENT_TIMESTAMP(6)
     </update>
 
-    <insert id="recordRetry">
-        INSERT INTO order_restore_retry (order_sn) VALUES (#{orderSn})
+    <insert id="recordCompensation">
+        INSERT INTO stock_compensation_record (order_sn) VALUES (#{orderSn})
     </insert>
-    <select id="restorePending" resultType="boolean">
-        SELECT EXISTS(SELECT 1 FROM order_restore_retry WHERE order_sn = #{orderSn})
+    <select id="hasPendingCompensation" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM stock_compensation_record WHERE order_sn = #{orderSn})
     </select>
-    <delete id="removeRetry">
-        DELETE FROM order_restore_retry WHERE order_sn = #{orderSn}
+    <delete id="removeCompensation">
+        DELETE FROM stock_compensation_record WHERE order_sn = #{orderSn}
     </delete>
 </mapper>

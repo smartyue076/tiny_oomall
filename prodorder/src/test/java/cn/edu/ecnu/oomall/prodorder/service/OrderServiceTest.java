@@ -66,10 +66,12 @@ class OrderServiceTest {
         assertThatThrownBy(() -> service.create(11L, cartItemIds, 3L, null, "request"))
                 .isSameAs(commitFailure);
 
-        var calls = inOrder(products, transactionManager);
+        var calls = inOrder(products, transactionManager, orders);
         calls.verify(products).deduct(any(), any());
         calls.verify(transactionManager).commit(any());
+        calls.verify(orders).recordCompensation(any());
         calls.verify(products).restore(any(), any());
+        calls.verify(orders).removeCompensation(any());
     }
 
     @Test
