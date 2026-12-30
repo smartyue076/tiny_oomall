@@ -63,7 +63,6 @@ class OrderIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired OrderService service;
     @Autowired OrderTimeoutConsumer timeouts;
-    @Autowired ObjectMapper mapper;
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) throws IOException {
@@ -147,7 +146,7 @@ class OrderIntegrationTest {
 
     @BeforeEach
     void reset() {
-        for (String table : new String[]{"order_item", "order_order", "event_publish_record", "order_restore_retry"}) {
+        for (String table : new String[]{"order_item", "order_order", "order_restore_retry"}) {
             jdbc.update("DELETE FROM " + table);
         }
         deductions.clear();
@@ -181,19 +180,18 @@ class OrderIntegrationTest {
     private void checkRows(int orders, int restored) {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_order", Integer.class)).isEqualTo(orders);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_item", Integer.class)).isEqualTo(2 * orders);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM event_publish_record WHERE deliver_at IS NULL",
-                Integer.class)).isZero();
         if (orders > 0) {
             assertThat(restorations).hasSize(restored);
         }
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM event_publish_record WHERE deliver_at IS NOT NULL",
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_order WHERE timeout_published_at IS NULL",
                 Integer.class)).isEqualTo(orders);
     }
 
-    private OrderTimeoutV1 timeout() throws IOException {
-        String body = jdbc.queryForObject("SELECT payload FROM event_publish_record WHERE deliver_at IS NOT NULL",
-                String.class);
-        return mapper.readValue(body, OrderTimeoutV1.class);
+    private OrderTimeoutV1 timeout() {
+        return jdbc.queryForObject("SELECT order_sn, created_at FROM order_order", (rs, row) -> {
+            String sn = rs.getString("order_sn");
+            return new OrderTimeoutV1("timeout-" + sn, 1, rs.getTimestamp("created_at").toInstant(), sn);
+        });
     }
 
     @Test
@@ -315,8 +313,8 @@ class OrderIntegrationTest {
     }
 
     @Test
-    void outboxSurvivesBrokerOutageAndRoutesByTag() throws Exception {
-        mvc.perform(put(ORDERS + createOrder() + "/cancel").cookie(customer)).andExpect(status().isOk());
+    void pendingOrderSurvivesBrokerOutageAndRoutesByTag() throws Exception {
+        createOrder();
         RocketMqFixture.verifyRecovery(jdbc, deductions.values().iterator().next());
     }
 
@@ -325,10 +323,12 @@ class OrderIntegrationTest {
         String id = createOrder();
         var event = timeout();
         assertThat(jdbc.queryForObject("""
-                SELECT COUNT(*) FROM event_publish_record e JOIN order_order o
-                ON e.event_id = CONCAT('timeout-', o.order_sn) AND e.deliver_at = o.payment_deadline
+                SELECT COUNT(*) FROM order_order WHERE timeout_published_at IS NULL
+                AND payment_deadline = created_at + INTERVAL 30 MINUTE
                 """, Integer.class)).isOne();
-        assertThatThrownBy(() -> timeouts.consume(event)).isInstanceOf(IllegalStateException.class);
+        timeouts.consume(event);
+        mvc.perform(get(ORDERS + id).cookie(customer))
+                .andExpect(jsonPath("$.data.status").value("PENDING_PAYMENT"));
         checkRows(1, 0);
         jdbc.update("UPDATE order_order SET payment_deadline = NOW() - INTERVAL 1 MINUTE");
         mvc.perform(put(ORDERS + id + "/confirm-payment").cookie(customer)).andExpect(status().isConflict());

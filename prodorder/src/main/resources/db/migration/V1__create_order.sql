@@ -10,16 +10,17 @@ CREATE TABLE order_order (
     product_amount BIGINT NOT NULL,
     status VARCHAR(32) NOT NULL,
     payment_deadline TIMESTAMP(6) NOT NULL,
+    timeout_published_at TIMESTAMP(6) NULL,
     shipped_at TIMESTAMP(6) NULL,
     completed_at TIMESTAMP(6) NULL,
     request_id VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
-    request_hash CHAR(64) NOT NULL,
     created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
     UNIQUE KEY uk_customer_request (customer_id, request_id),
     KEY idx_customer_created (customer_id, created_at),
     KEY idx_shop_created (shop_id, created_at),
-    KEY idx_expired (status, payment_deadline)
+    KEY idx_expired (status, payment_deadline),
+    KEY idx_timeout_publish (status, timeout_published_at, id)
 ) DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE order_item (
@@ -32,11 +33,6 @@ CREATE TABLE order_item (
     gmt_create TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     UNIQUE KEY uk_order_product (order_id, product_id),
     FOREIGN KEY (order_id) REFERENCES order_order(id)
-);
-
-CREATE TABLE order_canceled_event (
-    order_sn VARCHAR(64) PRIMARY KEY,
-    created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
 );
 
 CREATE TABLE order_restore_retry (

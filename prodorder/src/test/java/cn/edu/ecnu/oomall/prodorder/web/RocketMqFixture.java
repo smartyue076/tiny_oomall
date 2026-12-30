@@ -52,8 +52,8 @@ class RocketMqFixture {
                 .waitingFor(Wait.forLogMessage(".*The broker.*boot success.*", 1)
                         .withStartupTimeout(Duration.ofMinutes(2)))) {
             String address = "127.0.0.1:" + nameserver;
-            OutboxPublisher publisher = new OutboxPublisher(jdbc, OrderTimeoutV1.TOPIC, address);
             ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+            OutboxPublisher publisher = new OutboxPublisher(jdbc, mapper, OrderTimeoutV1.TOPIC, address);
             AtomicInteger attempts = new AtomicInteger();
             var firstDelivery = new java.util.concurrent.atomic.AtomicLong();
             var timed = new ConcurrentLinkedQueue<OrderTimeoutV1>();
@@ -72,19 +72,19 @@ class RocketMqFixture {
             producer.setNamesrvAddr(address);
             producer.setVipChannelEnabled(false);
             try {
-                // Broker 尚未启动，发送失败后超时事件仍应留在 Outbox。
+                // Broker 尚未启动，订单应保持未发布状态。
                 publisher.publish();
-                String pending = "SELECT COUNT(*) FROM event_publish_record WHERE published_at IS NULL";
+                String pending = "SELECT COUNT(*) FROM order_order WHERE timeout_published_at IS NULL";
                 assertThat(jdbc.queryForObject(pending, Integer.class)).isOne();
                 mq.start();
                 producer.start();
                 byte[] body = mapper.writeValueAsBytes(new OrderTimeoutV1("other", 1, Instant.now(), "other"));
                 producer.send(new Message(OrderTimeoutV1.TOPIC, "Other", body));
                 timeoutConsumer.subscribe();
-                jdbc.update("UPDATE event_publish_record SET deliver_at = NOW(6) + INTERVAL 15 SECOND WHERE deliver_at IS NOT NULL");
-                long deadline = jdbc.queryForObject("SELECT CEIL(UNIX_TIMESTAMP(deliver_at)*1000) FROM event_publish_record WHERE deliver_at IS NOT NULL", Long.class);
+                jdbc.update("UPDATE order_order SET payment_deadline = NOW(6) + INTERVAL 15 SECOND WHERE order_sn = ?", orderSn);
+                long deadline = jdbc.queryForObject("SELECT CEIL(UNIX_TIMESTAMP(payment_deadline)*1000) FROM order_order WHERE order_sn = ?", Long.class, orderSn);
                 publisher.publish();
-                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM event_publish_record WHERE deliver_at IS NOT NULL AND published_at IS NOT NULL", Integer.class)).isOne();
+                assertThat(jdbc.queryForObject(pending, Integer.class)).isZero();
                 assertThat(System.currentTimeMillis()).isLessThan(deadline);
                 await().atMost(Duration.ofSeconds(60)).until(() -> {
                     publisher.publish();
@@ -93,6 +93,7 @@ class RocketMqFixture {
                 await().atMost(Duration.ofSeconds(60)).until(() -> !timed.isEmpty());
                 assertThat(firstDelivery.get()).isGreaterThanOrEqualTo(deadline);
                 assertThat(timed.peek().orderSn()).isEqualTo(orderSn);
+                assertThat(timed.peek().eventId()).isEqualTo("timeout-" + orderSn);
                 assertThat(attempts.get()).isEqualTo(2);
             } finally {
                 timeoutConsumer.shutdown();

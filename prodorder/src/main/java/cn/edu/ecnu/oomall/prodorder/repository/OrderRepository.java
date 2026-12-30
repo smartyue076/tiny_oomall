@@ -42,11 +42,7 @@ public interface OrderRepository {
 
     int change(Long id, OrderStatus previous, OrderStatus next);
 
-    void recordTimeout(String orderSn);
-
     int cancelIfExpired(String orderSn);
-
-    boolean isPending(String orderSn);
 
     void recordRetry(String orderSn);
 

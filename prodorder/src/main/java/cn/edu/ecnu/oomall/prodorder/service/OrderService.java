@@ -159,11 +159,10 @@ public class OrderService {
         AtomicBoolean stockDeducted = new AtomicBoolean();
         try {
             return transaction.execute(status -> {
-                // 【本地写入失败】订单、明细或超时事件写入时抛出异常。
+                // 【本地写入失败】订单或明细写入时抛出异常。
                 // 【处理】TransactionTemplate 回滚本地写入。此时还未调用商品服务，无需归还库存。
                 Order savedOrder = orders.insert(order);
                 orders.insertItems(savedOrder.id(), orderItems);
-                orders.recordTimeout(orderSn);
 
                 String deductionId = StockOperationIds.deduction(orderSn);
                 // 让 FeignException 传出回调，先回滚本地事务，再由外层判断是否需要归还库存。
@@ -298,9 +297,6 @@ public class OrderService {
             if (orders.cancelIfExpired(orderSn) == 1) {
                 orders.recordRetry(orderSn);
                 return true;
-            } else if (orders.isPending(orderSn)) {
-                // Broker 和数据库时钟可能有偏差，提前到达时让 MQ 重试。
-                throw new IllegalStateException("payment deadline has not passed");
             }
             return false;
         });

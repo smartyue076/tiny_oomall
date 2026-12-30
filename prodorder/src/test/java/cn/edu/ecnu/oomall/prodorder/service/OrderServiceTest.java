@@ -52,7 +52,6 @@ class OrderServiceTest {
         var writes = inOrder(orders, products);
         writes.verify(orders).insert(any());
         writes.verify(orders).insertItems(42L, result.items());
-        writes.verify(orders).recordTimeout(result.order().orderSn());
         writes.verify(products).deduct(any(), any());
         verify(orders).findByRequest(11L, "request");
     }
